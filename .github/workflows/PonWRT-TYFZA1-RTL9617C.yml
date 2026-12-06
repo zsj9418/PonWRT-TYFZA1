@@ -127,12 +127,12 @@ env:
   # ---------------------------------------------------------------------------
   # 六、固件预设（网络、凭证、国家/地区、时区 — 留空 '' 即保留 TYFZA1 原厂默认）
   # ---------------------------------------------------------------------------
-  LAN_IP: '192.168.1.1'          # 默认 LAN 管理 IP（合法 IPv4；留空 '' 则保留 TYFZA1 原厂默认）
-  DEVICE_HOSTNAME: 'PonWrt-TYFZA1' # 默认光猫主机名（已避开 Bash 保留变量 HOSTNAME；留空 '' 保留原厂默认）
+  LAN_IP: '192.168.3.3'          # 默认 LAN 管理 IP（合法 IPv4；留空 '' 则保留 TYFZA1 原厂默认）
+  DEVICE_HOSTNAME: 'TYFZA1' # 默认光猫主机名（已避开 Bash 保留变量 HOSTNAME；留空 '' 保留原厂默认）
   LOGIN_USER: 'root'             # 默认管理员账号（改为如 admin 将自动建立完整 LuCI/SSH 权限账号并同步认证策略）
   LOGIN_PASS: ''                 # 默认登录密码（留空 '' = 不覆写/沿用默认；公开仓库强烈建议改设于 Secret: ROUTER_LOGIN_PASS）
-  COUNTRY_CODE: 'CN'             # 国家/地区代码（留空 '' 则不覆写无线监管域 country）
-  TIMEZONE: 'Asia/Shanghai'      # 系统时区（默认 Asia/Shanghai；自动映射 POSIX 时区 CST-8）
+  COUNTRY_CODE: 'SG'             # 国家/地区代码（留空 '' 则不覆写无线监管域 country）
+  TIMEZONE: 'Asia/Singapore'      # 系统时区（默认 Asia/Shanghai；自动映射 POSIX 时区 CST-8）
 
   # ---------------------------------------------------------------------------
   # 七、编译加速、官方回归校验与发布保留策略
