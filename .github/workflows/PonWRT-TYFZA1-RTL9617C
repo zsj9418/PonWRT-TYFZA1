@@ -24,6 +24,7 @@ env:
                                  #   monthly:1,15           = 自定义每月指定日期（1~31 逗号分隔，建议 1~28 以覆盖所有月份）
                                  #   off                    = 关闭定时编译
   SCHEDULE_TIME: '09:37'         # 编译检查执行时间（24小时制 HH:MM，按 TIMEZONE 解释；默认 09:37 = UTC 01:37，与巡检错开 194 分钟防编译排队互撞，且避开 UTC 00:00 全球 cron 洪峰）
+  SKIP_SCHED_IF_BUILT_TODAY: 'Y' # 同日去重保护：Y = 若今日稍早已由巡检完成最新自动编译且上游无新提交，定时编译跳过重复空编 / N = 仍强制重编
   SCHEDULE_JITTER_SEC: '15'      # 排程启动随机错峰延迟上限（秒，0~120，默认 15；仅对 schedule 自动任务生效，避免整分 API 并发尖峰；设 0 关闭）
   PROBE_MAX_RETRIES: '5'         # 巡检/排程网络探测与发布页回写最大重试次数（1~10，默认 5；内置指数退避 5s->10s->20s->40s + 随机抖动与 429/403 Retry-After 等待）
                                  # 【重要提示】GitHub Actions 的 on.schedule 仅支持静态 UTC cron：若修改上方两个时间，请同步更新下方 on.schedule 中的对应 UTC cron（日志也会自动换算并提示精确值）
@@ -154,6 +155,8 @@ on:
     - cron: '23 22 * * *'
     # 2) 编译检查定时：默认 UTC 01:37 = UTC+8 09:37（与巡检错开 3 小时 14 分钟避免编译排队碰撞，避开 UTC 00:00 洪峰）
     - cron: '37 1 * * *'
+    # 【免换算时区可选方案】若常修改上方巡检/定时时间，可取消下方每小时通配唤醒注释（内置抗延迟 [-5,+59] 分钟窗口与当日防重，非时段静默跳过）：
+    # - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       branch:
@@ -202,17 +205,21 @@ on:
         required: false
         default: ''
         type: string
-      build_only:
-        description: '仅编译并上传 Workflow Artifacts（不发布到 GitHub Releases）'
+      run_mode:
+        description: '【执行模式】build=编译并发布(默认) / build_only=仅编译上传Artifacts不发布 / check_only=仅巡检并同步发布页'
         required: false
-        default: false
-        type: boolean
+        default: 'build'
+        type: choice
+        options:
+          - build
+          - build_only
+          - check_only
 
 permissions: {}
 
-# 精细并发控制：手动并行测试不同分支、格式、规格或插件开关组合时互不干扰
+# 精细并发控制：纳入 run_mode 与全规格参数，测试编译或 check_only 绝不误取消正式编译；定时任务排队不中断
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'scheduled' || format('manual-{0}-{1}-{2}-{3}-{4}-{5}', inputs.branch || 'default', inputs.format || 'all', inputs.edition || 'Std+Pro', inputs.std_plugins || 'Y', inputs.pro_plugins || 'Y', inputs.build_only && 'bo' || 'rel') }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'scheduled' || format('manual-{0}-{1}-{2}-{3}-{4}-{5}', inputs.run_mode || 'build', inputs.branch || 'default', inputs.format || 'all', inputs.edition || 'Std+Pro', inputs.std_plugins || 'Y', inputs.pro_plugins || 'Y') }}
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 defaults:
@@ -251,7 +258,7 @@ jobs:
           IN_PRO_PLUGINS: ${{ inputs.pro_plugins }}
           IN_RUN_CHECKS: ${{ inputs.run_checks }}
           IN_CONFIG_FILE: ${{ inputs.config_file }}
-          IN_BUILD_ONLY: ${{ inputs.build_only }}
+          IN_RUN_MODE: ${{ inputs.run_mode }}
         run: |
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
@@ -285,6 +292,8 @@ jobs:
             esac
           }
 
+          RUN_MODE_VAL="build"
+          BUILD_ONLY_FLAG="false"
           if [ "$EVENT_NAME" = "schedule" ]; then
             BRANCH_NAME="${TYFZA1_BRANCH:-default}"
             FMT_RAW="${BUILD_FORMAT:-all}"
@@ -293,7 +302,6 @@ jobs:
             EN_PRO_PLG=$(norm_yn "${PRO_PLUGINS_ENABLED:-Y}")
             EN_CHECKS=$(norm_yn "${RUN_REGRESSION_CHECKS:-Y}")
             CFG_OVERRIDE="${BASE_CONFIG_FILE-}"
-            BUILD_ONLY_FLAG="false"
           else
             BRANCH_NAME="${IN_BRANCH:-${TYFZA1_BRANCH:-default}}"
             FMT_RAW="${IN_FORMAT:-${BUILD_FORMAT:-all}}"
@@ -302,8 +310,15 @@ jobs:
             EN_PRO_PLG=$(norm_yn "${IN_PRO_PLUGINS:-${PRO_PLUGINS_ENABLED:-Y}}")
             EN_CHECKS=$(norm_yn "${IN_RUN_CHECKS:-${RUN_REGRESSION_CHECKS:-Y}}")
             CFG_OVERRIDE="${IN_CONFIG_FILE:-${BASE_CONFIG_FILE-}}"
-            [ "${IN_BUILD_ONLY:-false}" = "true" ] && BUILD_ONLY_FLAG="true" || BUILD_ONLY_FLAG="false"
+            RUN_MODE_VAL="${IN_RUN_MODE:-build}"
+            case "$RUN_MODE_VAL" in
+              build) ;;
+              build_only) BUILD_ONLY_FLAG="true" ;;
+              check_only) ;;
+              *) echo "::error::无效的 run_mode='${RUN_MODE_VAL}'（仅支持 build / build_only / check_only）！" >&2; exit 1 ;;
+            esac
           fi
+          SKIP_IF_BUILT_TODAY=$(norm_yn "${SKIP_SCHED_IF_BUILT_TODAY:-Y}")
 
           REPO_URL="${TYFZA1_REPO:-https://github.com/LeoooChen/PonWRT-TYFZA1.git}"
           RT_REPO="${RUNTIME_INPUTS_REPO:-LeoooChen/PonWRT-TYFZA1}"
@@ -423,6 +438,7 @@ jobs:
           import os
           import re
           import sys
+          import zoneinfo
 
           lan_ip, host, user, pwd, country, tz_name, fmt_raw, ed_raw, en_std_plg, en_pro_plg, keep_man, keep_aut = sys.argv[1:13]
 
@@ -467,16 +483,25 @@ jobs:
               "America/Los_Angeles": "PST8PDT,M3.2.0,M11.1.0", "America/New_York": "EST5EDT,M3.2.0,M11.1.0",
           }
           tz_name = tz_name.strip()
+          try:
+              zoneinfo.ZoneInfo(tz_name)
+          except Exception:
+              print(f"::error::无法识别 TIMEZONE='{tz_name}'！", file=sys.stderr)
+              sys.exit(1)
           tz_posix = POSIX_MAP.get(tz_name, "")
           if not tz_posix:
-              zfile = os.path.join("/usr/share/zoneinfo", tz_name)
-              if os.path.isfile(zfile):
+              zbase = os.path.realpath("/usr/share/zoneinfo")
+              zfile = os.path.realpath(os.path.join(zbase, tz_name))
+              if zfile.startswith(zbase + os.sep) and os.path.isfile(zfile):
                   with open(zfile, "rb") as f:
-                      tail = f.read().splitlines()[-1].decode("ascii", errors="ignore").strip()
-                      if tail:
+                      raw_tz = f.read()
+                  if raw_tz.startswith(b"TZif"):
+                      lines_tz = raw_tz.splitlines()
+                      tail = lines_tz[-1].decode("ascii", errors="ignore").strip() if lines_tz else ""
+                      if tail and "'" not in tail:
                           tz_posix = tail
           if not tz_posix:
-              print(f"::error::无法识别 TIMEZONE='{tz_name}'！", file=sys.stderr)
+              print(f"::error::无法解析 TIMEZONE='{tz_name}' 的 POSIX 时区字符串！", file=sys.stderr)
               sys.exit(1)
 
           COUNTRY_NAMES = {
@@ -627,9 +652,6 @@ jobs:
           KEEP_AUT_INT=$(printf '%s' "$PLAN_JSON" | jq -r '.keep_auto')
 
           BUILD_START_TIME=$(TZ="$TZ_NAME" date "+%Y年%m月%d日 %H时%M分")
-          LOCAL_DATE=$(TZ="$TZ_NAME" date "+%Y-%m-%d")
-          LOCAL_DAY=$(TZ="$TZ_NAME" date "+%d")
-          LOCAL_DOW=$(TZ="$TZ_NAME" date "+%u")
 
           # 精准查询指定分支、Tag 或自动解析上游默认分支（指数退避重试 + 30s 单次硬超时）
           TYFZA1_COMMIT=""
@@ -659,8 +681,8 @@ jobs:
             AVAIL_BRANCHES=$(timeout 20 git ls-remote --heads "$REPO_URL" </dev/null 2>/dev/null | awk '{sub("^refs/heads/", "", $2); print $2}' | paste -sd ',' - || true)
             UPSTREAM_PROBE_OK="false"
             UPSTREAM_PROBE_ERR="连续 ${PROBE_RETRIES} 次查询上游 ${REPO_URL} (${BRANCH_NAME}) 失败（可用分支：${AVAIL_BRANCHES:-网络不可达}）"
-            if [ "$EVENT_NAME" = "schedule" ]; then
-              echo "::warning::${UPSTREAM_PROBE_ERR}；排程任务将安全跳过编译并把探测失败结果回写至发布页！"
+            if [ "$EVENT_NAME" = "schedule" ] || [ "$RUN_MODE_VAL" = "check_only" ]; then
+              echo "::warning::${UPSTREAM_PROBE_ERR}；本次将安全跳过编译并把探测失败结果回写至发布页！"
               TYFZA1_COMMIT="unknown"
               TYFZA1_SHORT="unknown"
             else
@@ -715,7 +737,7 @@ jobs:
           API_OK=$(cat /tmp/upstream_probe/api_ok 2>/dev/null || echo "false")
           [ "$API_OK" = "true" ] || echo "::warning::查询历史 Releases API 失败，排程巡检将采防呆跳过！"
 
-          DECISION_JSON=$(python3 - "$EVENT_NAME" "${EVENT_SCHEDULE:-}" "$UPSTREAM_CHK" "$TRACK_PLG" "$CHECK_TIME_RAW" "$SCHED_MODE" "$SCHED_TIME_RAW" "$TZ_NAME" "$BRANCH_NAME" "$TRACK_SCOPE" "$UPSTREAM_FP" "/tmp/upstream_probe/releases.json" "$API_OK" "$UPSTREAM_PROBE_OK" "$UPSTREAM_PROBE_ERR" "$APPLIED_JITTER" "$PROBE_RETRIES" << 'PYEOF'
+          DECISION_JSON=$(python3 - "$EVENT_NAME" "${EVENT_SCHEDULE:-}" "$RUN_MODE_VAL" "$SKIP_IF_BUILT_TODAY" "$UPSTREAM_CHK" "$TRACK_PLG" "$CHECK_TIME_RAW" "$SCHED_MODE" "$SCHED_TIME_RAW" "$TZ_NAME" "$BRANCH_NAME" "$TRACK_SCOPE" "$UPSTREAM_FP" "/tmp/upstream_probe/releases.json" "$API_OK" "$UPSTREAM_PROBE_OK" "$UPSTREAM_PROBE_ERR" "$APPLIED_JITTER" "$PROBE_RETRIES" << 'PYEOF'
           from datetime import datetime, timedelta, timezone
           from zoneinfo import ZoneInfo
           import json
@@ -723,10 +745,10 @@ jobs:
           import sys
 
           (
-              event_name, event_schedule, up_chk, track_plg, check_time_raw,
+              event_name, event_schedule, run_mode, skip_if_built_today, up_chk, track_plg, check_time_raw,
               sched_mode_raw, sched_time_raw, tz_name, branch_name, track_scope,
               cur_fp, rel_path, api_ok, probe_ok, probe_err, applied_jitter, probe_retries,
-          ) = sys.argv[1:18]
+          ) = sys.argv[1:20]
 
           tz = ZoneInfo(tz_name)
           now_local = datetime.now(tz)
@@ -834,56 +856,68 @@ jobs:
 
           # 根据触发 cron 识别本次属于「每日巡检窗口」还是「编译检查窗口」，并计算 GitHub 实际排队延迟与逻辑预定日期（防跨午夜漏编）
           slot = "manual"
+          is_hourly_cron = False
           cron_delay_min = 0
           logical_dt = now_local
           if event_name == "schedule":
               ev_s = " ".join((event_schedule or "").split())
-              if chk_str == sch_str:
-                  slot = "both"
-                  if ev_s and ev_s != exp_chk_cron:
+              cm_fixed = re.match(r'^(\d{1,2})\s+(\d{1,2})\s+', ev_s)
+              if cm_fixed and 0 <= int(cm_fixed.group(1)) <= 59 and 0 <= int(cm_fixed.group(2)) <= 23:
+                  u_m, u_h = int(cm_fixed.group(1)), int(cm_fixed.group(2))
+                  if chk_str == sch_str:
+                      slot = "both"
+                      if ev_s != exp_chk_cron:
+                          print(
+                              f"::warning::当前 on.schedule cron='{ev_s}' 与配置的 {chk_str} ({tz_name}) 对应 UTC cron='{exp_chk_cron}' 不一致，建议同步更新 on.schedule！",
+                              file=sys.stderr,
+                          )
+                  elif ev_s == exp_sch_cron:
+                      slot = "schedule"
+                  elif ev_s == exp_chk_cron:
+                      slot = "check"
+                  else:
+                      loc_ev = datetime(now_local.year, now_local.month, now_local.day, u_h, u_m, tzinfo=timezone.utc).astimezone(tz)
+                      def circ_dist(h1, m1, h2, m2):
+                          d = abs((h1 * 60 + m1) - (h2 * 60 + m2))
+                          return min(d, 1440 - d)
+                      d_chk = circ_dist(loc_ev.hour, loc_ev.minute, chk_h, chk_m)
+                      d_sch = circ_dist(loc_ev.hour, loc_ev.minute, sch_h, sch_m)
+                      slot = "schedule" if d_sch < d_chk else ("both" if d_sch == d_chk else "check")
                       print(
-                          f"::warning::当前 on.schedule cron='{ev_s}' 与配置的 {chk_str} ({tz_name}) 对应 UTC cron='{exp_chk_cron}' 不一致，建议同步更新 on.schedule！",
+                          f"::warning::触发 cron='{ev_s}' 与顶层 env 时间未完全一致（已就近归入 {slot} 窗口）。如需精确匹配，请将 on.schedule 更新为：巡检 '{exp_chk_cron}'（{chk_str}）与 编译检查 '{exp_sch_cron}'（{sch_str}）！",
                           file=sys.stderr,
                       )
-              elif ev_s == exp_sch_cron:
-                  slot = "schedule"
-              elif ev_s == exp_chk_cron:
-                  slot = "check"
+                  now_utc = now_local.astimezone(timezone.utc)
+                  best_sched_utc = None
+                  for day_off in (-1, 0, 1):
+                      cand_u = datetime(now_utc.year, now_utc.month, now_utc.day, u_h, u_m, tzinfo=timezone.utc) + timedelta(days=day_off)
+                      diff_sec = (now_utc - cand_u).total_seconds()
+                      if -300 <= diff_sec <= 10800:
+                          best_sched_utc = cand_u
+                          break
+                  if best_sched_utc is not None:
+                      logical_dt = best_sched_utc.astimezone(tz)
+                      cron_delay_min = max(0, int((now_utc - best_sched_utc).total_seconds() // 60))
               else:
-                  ref_h, ref_m = now_local.hour, now_local.minute
-                  cm = re.match(r'^(\d{1,2})\s+(\d{1,2})\s+', ev_s)
-                  if cm:
-                      u_m, u_h = int(cm.group(1)), int(cm.group(2))
-                      if 0 <= u_h <= 23 and 0 <= u_m <= 59:
-                          loc_ev = datetime(now_local.year, now_local.month, now_local.day, u_h, u_m, tzinfo=timezone.utc).astimezone(tz)
-                          ref_h, ref_m = loc_ev.hour, loc_ev.minute
-                  def circ_dist(h1, m1, h2, m2):
-                      d = abs((h1 * 60 + m1) - (h2 * 60 + m2))
-                      return min(d, 1440 - d)
-                  d_chk = circ_dist(ref_h, ref_m, chk_h, chk_m)
-                  d_sch = circ_dist(ref_h, ref_m, sch_h, sch_m)
-                  slot = "schedule" if d_sch < d_chk else ("both" if d_sch == d_chk else "check")
-                  print(
-                      f"::warning::触发 cron='{ev_s}' 与顶层 env 时间未完全一致（已就近归入 {slot} 窗口）。如需精确匹配，请将 on.schedule 更新为：巡检 '{exp_chk_cron}'（{chk_str}）与 编译检查 '{exp_sch_cron}'（{sch_str}）！",
-                      file=sys.stderr,
-                  )
-
-              # 反推本次 cron 的原定 UTC 触发时刻（容忍 GitHub Actions 最多 3 小时排队延迟，避免 23:50 延迟至次日 00:10 跨日漏判）
-              cm_delay = re.match(r'^(\d{1,2})\s+(\d{1,2})\s+', ev_s)
-              if cm_delay:
-                  u_m, u_h = int(cm_delay.group(1)), int(cm_delay.group(2))
-                  if 0 <= u_h <= 23 and 0 <= u_m <= 59:
-                      now_utc = now_local.astimezone(timezone.utc)
-                      best_sched_utc = None
-                      for day_off in (-1, 0, 1):
-                          cand_u = datetime(now_utc.year, now_utc.month, now_utc.day, u_h, u_m, tzinfo=timezone.utc) + timedelta(days=day_off)
-                          diff_sec = (now_utc - cand_u).total_seconds()
-                          if -120 <= diff_sec <= 10800:
-                              best_sched_utc = cand_u
-                              break
-                      if best_sched_utc is not None:
-                          logical_dt = best_sched_utc.astimezone(tz)
-                          cron_delay_min = max(0, int((now_utc - best_sched_utc).total_seconds() // 60))
+                  # 可选每小时通配 cron（如 '23 * * * *'）：抗延迟 [-5, +59] 分钟不对称窗口
+                  is_hourly_cron = True
+                  def in_hourly_win(cur_dt, th, tm):
+                      diff = ((cur_dt.hour * 60 + cur_dt.minute) - (th * 60 + tm) + 720) % 1440 - 720
+                      return (-5 <= diff <= 59), diff
+                  hit_c, diff_c = in_hourly_win(now_local, chk_h, chk_m)
+                  hit_s, diff_s = in_hourly_win(now_local, sch_h, sch_m)
+                  if hit_c and hit_s:
+                      best_d = diff_s if abs(diff_s) <= abs(diff_c) else diff_c
+                      slot, cron_delay_min = "both", max(0, best_d)
+                      logical_dt = now_local - timedelta(minutes=best_d)
+                  elif hit_s:
+                      slot, cron_delay_min = "schedule", max(0, diff_s)
+                      logical_dt = now_local - timedelta(minutes=diff_s)
+                  elif hit_c:
+                      slot, cron_delay_min = "check", max(0, diff_c)
+                      logical_dt = now_local - timedelta(minutes=diff_c)
+                  else:
+                      slot = "idle"
 
           local_date = logical_dt.strftime("%Y-%m-%d")
           actual_date = now_local.strftime("%Y-%m-%d")
@@ -898,12 +932,15 @@ jobs:
           any_same_scope, auto_same_branch = None, None
           already_sched_today = False
           already_auto_today_tag = ""
+          already_up_checked_today = False
+          already_sc_checked_today = False
 
           try:
-              releases = json.load(open(rel_path, "r", encoding="utf-8"))
+              with open(rel_path, "r", encoding="utf-8") as rf:
+                  releases = json.load(rf)
               if isinstance(releases, list):
                   pub_rels = sorted(
-                      [r for r in releases if not r.get("draft")],
+                      [r for r in releases if isinstance(r, dict) and not r.get("draft")],
                       key=lambda r: (r.get("created_at") or "", int(r.get("id") or 0)),
                       reverse=True,
                   )
@@ -911,12 +948,19 @@ jobs:
                       body, tag = rel.get("body") or "", rel.get("tag_name") or ""
                       m_kind = re.search(r'<!--\s*BUILD_KIND:(manual|auto)\s*-->', body)
                       rel_kind = m_kind.group(1) if m_kind else ""
-                      m_day = re.search(r'<!--\s*SCHED_BUILD_DAY:([0-9-]+)\s*-->', body)
-                      if m_day and m_day.group(1).strip() == local_date:
-                          already_sched_today = True
-                      m_aday = re.search(r'<!--\s*AUTO_BUILD_DAY:([0-9-]+)\s*-->', body)
                       m_fp = re.search(r'<!--\s*UPSTREAM_FINGERPRINT:([^\n>]+?)\s*-->', body)
                       pm = parse_fp(m_fp.group(1).strip()) if m_fp else {}
+                      same_scope_day = (not pm.get("scope")) or (pm.get("scope") == track_scope)
+                      m_day = re.search(r'<!--\s*SCHED_BUILD_DAY:([0-9-]+)\s*-->', body)
+                      if m_day and m_day.group(1).strip() == local_date and same_scope_day:
+                          already_sched_today = True
+                      m_upchk = re.search(r'<!--\s*LAST_UPSTREAM_CHECK_DAY:([0-9-]+)\s*-->', body)
+                      if m_upchk and m_upchk.group(1).strip() == local_date and same_scope_day:
+                          already_up_checked_today = True
+                      m_scchk = re.search(r'<!--\s*LAST_SCHED_CHECK_DAY:([0-9-]+)\s*-->', body)
+                      if m_scchk and m_scchk.group(1).strip() == local_date and same_scope_day:
+                          already_sc_checked_today = True
+                      m_aday = re.search(r'<!--\s*AUTO_BUILD_DAY:([0-9-]+)\s*-->', body)
                       if m_aday and m_aday.group(1).strip() == local_date and pm.get("scope") == track_scope and not already_auto_today_tag:
                           already_auto_today_tag = tag
                       if not m_fp:
@@ -964,75 +1008,104 @@ jobs:
           exec_time_fmt = f"{now_local.strftime('%Y-%m-%d %H:%M')} ({WD_CN[now_local.isoweekday()]} · {tz_name}{delay_note})"
           exec_time_short = f"{now_local.strftime('%Y-%m-%d %H:%M')} ({WD_CN[now_local.isoweekday()]})"
 
-          def eval_upstream_check():
+          def eval_upstream_check(task_lbl: str = "每日巡检"):
               if up_chk != "Y":
                   return {
-                      "should_build": "false", "build_kind": "auto", "task_type": "每日巡检",
-                      "trigger": "每日巡检 (schedule)", "result_badge": "⏭️ 已关闭跳过",
+                      "should_build": "false", "build_kind": "auto", "task_type": task_lbl,
+                      "trigger": f"{task_lbl} (schedule)", "result_badge": "⏭️ 已关闭跳过",
                       "reason": "已关闭每日上游巡检 (UPSTREAM_CHECK=N)", "sched_marker": "",
+                      "up_check_marker": local_date, "sc_check_marker": "",
                       "sync_release_status": "false",
                   }
               if probe_ok != "true":
                   return {
-                      "should_build": "false", "build_kind": "auto", "task_type": "每日巡检",
-                      "trigger": "每日巡检 (schedule)", "result_badge": "⚠️ 上游探测失败跳过",
-                      "reason": f"{probe_err or '上游 Git 探测连续重试失败'}，已安全略过", "sched_marker": "",
+                      "should_build": "false", "build_kind": "auto", "task_type": task_lbl,
+                      "trigger": f"{task_lbl} (schedule)", "result_badge": "⚠️ 上游探测失败跳过",
+                      "reason": f"{probe_err or '上游 Git 探测连续重试失败'}，已安全略过（将于下个排程槽位自动补检）", "sched_marker": "",
+                      "up_check_marker": "", "sc_check_marker": "",
                       "sync_release_status": "true",
                   }
               if api_ok != "true":
                   return {
-                      "should_build": "false", "build_kind": "auto", "task_type": "每日巡检",
-                      "trigger": "每日巡检 (schedule)", "result_badge": "⚠️ API 异常跳过",
-                      "reason": f"Releases API 连续 {probe_retries} 次重试仍暂不可用，安全略过", "sched_marker": "",
+                      "should_build": "false", "build_kind": "auto", "task_type": task_lbl,
+                      "trigger": f"{task_lbl} (schedule)", "result_badge": "⚠️ API 异常跳过",
+                      "reason": f"Releases API 连续 {probe_retries} 次重试仍暂不可用，安全略过（将于下个排程槽位自动补检）", "sched_marker": "",
+                      "up_check_marker": "", "sc_check_marker": "",
                       "sync_release_status": "true",
                   }
               if last_map:
                   if diffs:
+                      merged_sched = local_date if (sched_kind != "off" and is_sched_hit and skip_if_built_today == "Y") else ""
+                      merge_tip = "；因今日同为定时编译日，已自动合并免重复编译" if merged_sched else ""
                       return {
-                          "should_build": "true", "build_kind": "auto", "task_type": "每日巡检",
-                          "trigger": "每日巡检 (schedule)", "result_badge": "✅ 发现更新并触发编译",
-                          "reason": "侦测到上游更新：" + "；".join(diffs), "sched_marker": "",
+                          "should_build": "true", "build_kind": "auto", "task_type": task_lbl,
+                          "trigger": f"{task_lbl} (schedule)", "result_badge": "✅ 发现更新并触发编译",
+                          "reason": "侦测到上游更新：" + "；".join(diffs) + merge_tip, "sched_marker": merged_sched,
+                          "up_check_marker": local_date, "sc_check_marker": merged_sched,
                           "sync_release_status": "true",
                       }
                   return {
-                      "should_build": "false", "build_kind": "auto", "task_type": "每日巡检",
-                      "trigger": "每日巡检 (schedule)", "result_badge": "⏭️ 无变动跳过",
+                      "should_build": "false", "build_kind": "auto", "task_type": task_lbl,
+                      "trigger": f"{task_lbl} (schedule)", "result_badge": "⏭️ 无变动跳过",
                       "reason": f"上游源码无变动（与前次发布 {last_tag} 一致，已略过）", "sched_marker": "",
+                      "up_check_marker": local_date, "sc_check_marker": "",
                       "sync_release_status": "true",
                   }
+              merged_sched = local_date if (sched_kind != "off" and is_sched_hit and skip_if_built_today == "Y") else ""
               return {
-                  "should_build": "true", "build_kind": "auto", "task_type": "每日巡检",
-                  "trigger": "每日巡检 (schedule)", "result_badge": "✅ 首次基准构建",
-                  "reason": "首次建立自动编译基准版本", "sched_marker": "",
+                  "should_build": "true", "build_kind": "auto", "task_type": task_lbl,
+                  "trigger": f"{task_lbl} (schedule)", "result_badge": "✅ 首次基准构建",
+                  "reason": "首次建立自动编译基准版本", "sched_marker": merged_sched,
+                  "up_check_marker": local_date, "sc_check_marker": merged_sched,
                   "sync_release_status": "true",
               }
 
           if event_name == "schedule":
-              if slot == "check":
-                  res = eval_upstream_check()
+              if slot == "idle":
+                  res = {
+                      "should_build": "false", "build_kind": "auto", "task_type": "非排程窗口",
+                      "trigger": "排程时间检查 (schedule)", "result_badge": "⏭️ 非设定时段静默跳过",
+                      "reason": f"当前时间 ({now_local.strftime('%H:%M')}) 不在巡检 ({chk_str}) 或编译检查 ({sch_str}) 窗口内，静默跳过",
+                      "sched_marker": "", "up_check_marker": "", "sc_check_marker": "",
+                      "sync_release_status": "false",
+                  }
+              elif slot == "check":
+                  if is_hourly_cron and already_up_checked_today:
+                      res = {
+                          "should_build": "false", "build_kind": "auto", "task_type": "每日巡检",
+                          "trigger": "每日巡检 (schedule)", "result_badge": "⏭️ 今日已完成静默跳过",
+                          "reason": f"今日 ({local_date}) 上游巡检已完成，防重复静默跳过",
+                          "sched_marker": "", "up_check_marker": "", "sc_check_marker": "",
+                          "sync_release_status": "false",
+                      }
+                  else:
+                      res = eval_upstream_check("每日巡检")
               elif slot == "schedule":
-                  if sched_kind == "off":
+                  if is_hourly_cron and already_sc_checked_today:
                       res = {
                           "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
-                          "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 已关闭跳过",
-                          "reason": "定时编译检查已关闭 (SCHEDULE_MODE=off)", "sched_marker": "",
-                          "sync_release_status": "true",
+                          "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 今日已完成静默跳过",
+                          "reason": f"今日 ({local_date}) 编译检查已完成，防重复静默跳过",
+                          "sched_marker": "", "up_check_marker": "", "sc_check_marker": "",
+                          "sync_release_status": "false",
                       }
-                  elif is_sched_hit:
+                  elif sched_kind != "off" and is_sched_hit:
                       if probe_ok != "true":
                           res = {
                               "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
                               "trigger": "编译检查判定 (schedule)", "result_badge": "⚠️ 上游探测失败跳过",
                               "reason": f"命中编译检查规则「{sched_rule_cn}」，但{probe_err or '上游 Git 不可达'}，已跳过并待下次重试",
-                              "sched_marker": "", "sync_release_status": "true",
+                              "sched_marker": "", "up_check_marker": "", "sc_check_marker": "",
+                              "sync_release_status": "true",
                           }
-                      elif (already_sched_today or already_auto_today_tag) and not diffs:
+                      elif skip_if_built_today == "Y" and (already_sched_today or already_auto_today_tag) and not diffs:
                           done_ref = f"（{already_auto_today_tag}）" if already_auto_today_tag else ""
                           res = {
                               "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
                               "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 今日已构建且无新变动跳过",
                               "reason": f"今日已于自动窗口完成构建{done_ref}且上游无新提交，跳过重复编译（规则：{sched_rule_cn}）",
-                              "sched_marker": "", "sync_release_status": "true",
+                              "sched_marker": "", "up_check_marker": "", "sc_check_marker": local_date,
+                              "sync_release_status": "true",
                           }
                       else:
                           extra = ("；同步侦测到更新：" + "、".join(diffs)) if diffs else "（例行同步最新插件、核心与安全更新）"
@@ -1040,49 +1113,121 @@ jobs:
                               "should_build": "true", "build_kind": "auto", "task_type": "编译检查",
                               "trigger": "编译检查定时触发 (schedule)", "result_badge": "✅ 命中排程并触发编译",
                               "reason": f"命中编译检查规则「{sched_rule_cn}」{extra}",
-                              "sched_marker": local_date, "sync_release_status": "true",
+                              "sched_marker": local_date,
+                              "up_check_marker": local_date if up_chk == "Y" else "",
+                              "sc_check_marker": local_date,
+                              "sync_release_status": "true",
                           }
+                  elif up_chk == "Y" and not already_up_checked_today and not already_sched_today and not already_auto_today_tag:
+                      # 排程自癒兜底：早先巡检因漏执行或失败未完成时，非排程日于定时槽位自动补跑一次上游巡检
+                      res = eval_upstream_check("编译检查·补跑上游巡检")
+                      if res.get("up_check_marker"):
+                          res["sc_check_marker"] = local_date
+                  elif sched_kind == "off":
+                      res = {
+                          "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
+                          "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 已关闭跳过",
+                          "reason": "定时编译检查已关闭 (SCHEDULE_MODE=off)",
+                          "sched_marker": "", "up_check_marker": "", "sc_check_marker": local_date,
+                          "sync_release_status": "true",
+                      }
                   else:
                       res = {
                           "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
                           "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 未达排程日跳过",
                           "reason": f"今日 ({local_date} {WD_CN[logical_dt.isoweekday()]}) 未达编译检查日（当前规则：{sched_rule_cn}）",
-                          "sched_marker": "", "sync_release_status": "true",
+                          "sched_marker": "", "up_check_marker": "", "sc_check_marker": local_date,
+                          "sync_release_status": "true",
                       }
               else:
                   # slot == "both"（每日巡检与编译检查设为同一时间）
-                  if sched_kind != "off" and is_sched_hit and probe_ok == "true" and (not (already_sched_today or already_auto_today_tag) or bool(diffs)):
-                      extra = ("；同步侦测到更新：" + "、".join(diffs)) if diffs else "（例行同步最新插件、核心与安全更新）"
+                  if is_hourly_cron and already_up_checked_today and already_sc_checked_today:
                       res = {
-                          "should_build": "true", "build_kind": "auto", "task_type": "编译检查",
-                          "trigger": "编译检查定时触发 (schedule)", "result_badge": "✅ 命中排程并触发编译",
-                          "reason": f"命中编译检查规则「{sched_rule_cn}」{extra}",
-                          "sched_marker": local_date, "sync_release_status": "true",
+                          "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
+                          "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 今日已完成静默跳过",
+                          "reason": f"今日 ({local_date}) 巡检与编译检查均已完成，防重复静默跳过",
+                          "sched_marker": "", "up_check_marker": "", "sc_check_marker": "",
+                          "sync_release_status": "false",
                       }
+                  elif sched_kind != "off" and is_sched_hit:
+                      if probe_ok != "true":
+                          res = {
+                              "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
+                              "trigger": "编译检查判定 (schedule)", "result_badge": "⚠️ 上游探测失败跳过",
+                              "reason": f"命中编译检查规则「{sched_rule_cn}」，但{probe_err or '上游 Git 不可达'}，已跳过并待下次重试",
+                              "sched_marker": "", "up_check_marker": "", "sc_check_marker": "",
+                              "sync_release_status": "true",
+                          }
+                      elif skip_if_built_today == "Y" and (already_sched_today or already_auto_today_tag) and not diffs:
+                          done_ref = f"（{already_auto_today_tag}）" if already_auto_today_tag else ""
+                          res = {
+                              "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
+                              "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 今日已构建且无新变动跳过",
+                              "reason": f"今日已于自动窗口完成构建{done_ref}且上游无新提交，跳过重复编译（规则：{sched_rule_cn}）",
+                              "sched_marker": "", "up_check_marker": local_date if up_chk == "Y" else "",
+                              "sc_check_marker": local_date, "sync_release_status": "true",
+                          }
+                      else:
+                          extra = ("；同步侦测到更新：" + "、".join(diffs)) if diffs else "（例行同步最新插件、核心与安全更新）"
+                          res = {
+                              "should_build": "true", "build_kind": "auto", "task_type": "编译检查",
+                              "trigger": "编译检查定时触发 (schedule)", "result_badge": "✅ 命中排程并触发编译",
+                              "reason": f"命中编译检查规则「{sched_rule_cn}」{extra}",
+                              "sched_marker": local_date,
+                              "up_check_marker": local_date if up_chk == "Y" else "",
+                              "sc_check_marker": local_date,
+                              "sync_release_status": "true",
+                          }
                   elif up_chk == "Y":
-                      res = eval_upstream_check()
+                      res = eval_upstream_check("每日巡检")
+                      if res.get("up_check_marker"):
+                          res["sc_check_marker"] = local_date
+                  elif sched_kind == "off":
+                      res = {
+                          "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
+                          "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 已关闭跳过",
+                          "reason": "定时编译检查 (SCHEDULE_MODE=off) 与每日上游巡检 (UPSTREAM_CHECK=N) 均已关闭",
+                          "sched_marker": "", "up_check_marker": "", "sc_check_marker": "",
+                          "sync_release_status": "false",
+                      }
                   else:
                       res = {
                           "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
                           "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 未达排程日跳过",
-                          "reason": f"未达编译检查日（当前规则：{sched_rule_cn}）且已关闭上游巡检",
-                          "sched_marker": "", "sync_release_status": "true",
+                          "reason": f"今日 ({local_date} {WD_CN[logical_dt.isoweekday()]}) 未达编译检查日（当前规则：{sched_rule_cn}）且已关闭上游巡检",
+                          "sched_marker": "", "up_check_marker": "", "sc_check_marker": local_date,
+                          "sync_release_status": "true",
                       }
           else:
-              reason = ("手动触发编译（同步侦测到变动：" + "；".join(diffs) + "）") if diffs else (f"手动触发编译（上游与前次发布 {last_tag} 一致）" if last_tag else "手动触发编译")
-              res = {
-                  "should_build": "true", "build_kind": "manual", "task_type": "手动触发",
-                  "trigger": "手动触发 (workflow_dispatch)", "result_badge": "✅ 手动触发编译",
-                  "reason": reason, "sched_marker": "", "sync_release_status": "false",
-              }
+              if run_mode == "check_only":
+                  if probe_ok != "true":
+                      badge, rsn = "⚠️ 上游探测失败（仅巡检）", f"{probe_err or '上游 Git 探测失败'}（未重编固件）"
+                  elif diffs:
+                      badge, rsn = "🔍 发现上游更新（仅巡检同步）", "侦测到上游更新：" + "；".join(diffs) + "（仅同步发布页，未重编固件）"
+                  else:
+                      badge, rsn = "🔍 上游无变动（仅巡检同步）", (f"上游与前次发布 {last_tag} 一致" if last_tag else "尚未建立基准发布") + "（仅同步发布页，未重编固件）"
+                  res = {
+                      "should_build": "false", "build_kind": "manual", "task_type": "手动巡检同步",
+                      "trigger": "手动巡检同步 (workflow_dispatch)", "result_badge": badge,
+                      "reason": rsn, "sched_marker": "", "up_check_marker": "", "sc_check_marker": "",
+                      "sync_release_status": "true",
+                  }
+              else:
+                  reason = ("手动触发编译（同步侦测到变动：" + "；".join(diffs) + "）") if diffs else (f"手动触发编译（上游与前次发布 {last_tag} 一致）" if last_tag else "手动触发编译")
+                  res = {
+                      "should_build": "true", "build_kind": "manual", "task_type": "手动触发",
+                      "trigger": "手动触发 (workflow_dispatch)", "result_badge": "✅ 手动触发编译",
+                      "reason": reason, "sched_marker": "", "up_check_marker": "", "sc_check_marker": "",
+                      "sync_release_status": "false",
+                  }
 
           # 精确计算下次「每日巡检时间」与下次「编译检查执行时间」（基于 logical_dt 防跨午夜漂移）
           if up_chk == "Y":
-              chk_base = datetime(logical_dt.year, logical_dt.month, logical_dt.day, chk_h, chk_m, tzinfo=tz)
-              if slot in ("check", "both") or chk_base <= now_local:
-                  next_chk_dt = chk_base + timedelta(days=1)
-              else:
-                  next_chk_dt = chk_base
+              next_chk_dt = datetime(logical_dt.year, logical_dt.month, logical_dt.day, chk_h, chk_m, tzinfo=tz)
+              if slot in ("check", "both"):
+                  next_chk_dt += timedelta(days=1)
+              while next_chk_dt <= now_local:
+                  next_chk_dt += timedelta(days=1)
               next_check_time = f"{next_chk_dt.strftime('%Y-%m-%d %H:%M')} ({WD_CN[next_chk_dt.isoweekday()]} · {tz_name})"
           else:
               next_check_time = "已关闭 (UPSTREAM_CHECK=N)"
@@ -1095,7 +1240,7 @@ jobs:
               for off_d in range(0, 400):
                   cand_date = logical_dt.date() + timedelta(days=off_d)
                   cand_dt = datetime(cand_date.year, cand_date.month, cand_date.day, sch_h, sch_m, tzinfo=tz)
-                  if off_d == 0 and (sched_slot_done_today or cand_dt <= now_local):
+                  if (off_d == 0 and sched_slot_done_today) or cand_dt <= now_local:
                       continue
                   if matches_sched_date(cand_date):
                       next_sched_time = f"{cand_dt.strftime('%Y-%m-%d %H:%M')} ({WD_CN[cand_dt.isoweekday()]} · {tz_name})"
@@ -1135,6 +1280,8 @@ jobs:
           CHANGE_REASON=$(printf '%s' "$DECISION_JSON" | jq -r '.reason')
           SCHED_MARKER=$(printf '%s' "$DECISION_JSON" | jq -r '.sched_marker')
           AUTO_BUILD_DAY=$(printf '%s' "$DECISION_JSON" | jq -r '.auto_build_day')
+          UP_CHECK_MARKER=$(printf '%s' "$DECISION_JSON" | jq -r '.up_check_marker // ""')
+          SC_CHECK_MARKER=$(printf '%s' "$DECISION_JSON" | jq -r '.sc_check_marker // ""')
           UPSTREAM_FP=$(printf '%s' "$DECISION_JSON" | jq -r '.effective_fp')
           EXEC_TIME_FMT=$(printf '%s' "$DECISION_JSON" | jq -r '.exec_time')
           EXEC_TIME_SHORT=$(printf '%s' "$DECISION_JSON" | jq -r '.exec_time_short')
@@ -1199,6 +1346,7 @@ jobs:
             --arg change_reason "$CHANGE_REASON" \
             --arg upstream_fingerprint "$UPSTREAM_FP" \
             --arg sched_marker "$SCHED_MARKER" --arg auto_build_day "$AUTO_BUILD_DAY" \
+            --arg up_check_marker "$UP_CHECK_MARKER" --arg sc_check_marker "$SC_CHECK_MARKER" \
             --arg exec_time "$EXEC_TIME_FMT" --arg exec_time_short "$EXEC_TIME_SHORT" \
             --arg sched_mode "$SCHED_MODE_NORM" --arg sched_rule_cn "$SCHED_RULE_CN" \
             --arg sched_time "$SCHED_TIME_NORM" --arg sched_utc_cron "$SCHED_UTC_CRON" \
@@ -1212,6 +1360,7 @@ jobs:
               change_reason: $change_reason,
               upstream_fingerprint: $upstream_fingerprint,
               sched_marker: $sched_marker, auto_build_day: $auto_build_day,
+              up_check_marker: $up_check_marker, sc_check_marker: $sc_check_marker,
               exec_time: $exec_time, exec_time_short: $exec_time_short,
               sched_mode: $sched_mode, sched_rule_cn: $sched_rule_cn,
               sched_time: $sched_time, sched_utc_cron: $sched_utc_cron,
@@ -1296,8 +1445,18 @@ jobs:
             exit 130
           }
           trap on_cancel INT TERM
-          run_interruptible() {
-            local rc=0; "$@" & ACTIVE_PID=$!; wait "$ACTIVE_PID" || rc=$?; ACTIVE_PID=""; return "$rc"
+          run_logged_make() {
+            local logf="$1" append_flag="$2"; shift 2
+            local rc=0
+            if [ "$append_flag" = "append" ]; then
+              ( set -o pipefail; "$@" </dev/null 2>&1 | tee -a "$logf" ) &
+            else
+              ( set -o pipefail; "$@" </dev/null 2>&1 | tee "$logf" ) &
+            fi
+            ACTIVE_PID=$!
+            wait "$ACTIVE_PID" || rc=$?
+            ACTIVE_PID=""
+            return "$rc"
           }
           LIBEOF
           source /tmp/build_lib.sh
@@ -1360,11 +1519,16 @@ jobs:
             /usr/local/share/boost /usr/share/swift /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL
           sudo docker system prune -af || true
-          [ -f /swapfile ] && sudo swapoff /swapfile 2>/dev/null || true
-          sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          if [ -f /swapfile ]; then
+            sudo swapoff /swapfile 2>/dev/null || true
+            sudo rm -f /swapfile
+          fi
+          if (sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none) &&              sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile; then
+            echo "[OK] 已启用 4G Swap (/swapfile)"
+          else
+            sudo rm -f /swapfile 2>/dev/null || true
+            echo "::warning::配置 /swapfile 失败，将继续使用系统现有内存与 Swap"
+          fi
 
           # 全局防卡死保护：禁止 git 交互提示，强制低速断开与硬超时，杜绝后台任务静默挂死
           export GIT_TERMINAL_PROMPT=0
@@ -1391,7 +1555,14 @@ jobs:
             if [ -n "${TYFZA1_COMMIT:-}" ] && [ "${#TYFZA1_COMMIT}" -eq 40 ]; then
               CUR_HEAD=$(git -C tyfza1 rev-parse HEAD 2>/dev/null || true)
               if [ "$CUR_HEAD" != "$TYFZA1_COMMIT" ]; then
-                timeout 180 git -C tyfza1 "${GIT_NET_OPTS[@]}" fetch --depth 1 origin "$TYFZA1_COMMIT" </dev/null && git -C tyfza1 checkout --detach "$TYFZA1_COMMIT"
+                for f_try in 1 2 3; do
+                  if timeout 180 git -C tyfza1 "${GIT_NET_OPTS[@]}" fetch --depth 1 origin "$TYFZA1_COMMIT" </dev/null && git -C tyfza1 checkout --detach "$TYFZA1_COMMIT"; then
+                    break
+                  fi
+                  echo "[SRC] 检出锁定提交失败或超时 (第 ${f_try}/3 次)"
+                  [ "$f_try" -eq 3 ] && exit 1
+                  sleep $((f_try * 4))
+                done
               fi
             fi
             echo "[SRC] PonWRT-TYFZA1 源码拉取完成"
@@ -1421,11 +1592,11 @@ jobs:
               set -euo pipefail
               MIHOMO_ARCH="${DEVICE_ARCH_VAL:-arm64}"
               ELF_REGEX="aarch64|arm64"
-              CURL_SAFE=(curl -fsSL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 120 --speed-limit 1024 --speed-time 30)
+              CURL_SAFE=(curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 120 --speed-limit 1024 --speed-time 30)
               rm -rf /tmp/mihomo-smart*
               SMART_URL=""
               echo "[MIHOMO] 探测最新 Alpha-Smart ${MIHOMO_ARCH} 核心..."
-              SMART_VER=$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 \
+              SMART_VER=$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 30 \
                 https://github.com/vernesong/mihomo/releases/download/Prerelease-Alpha/version.txt 2>/dev/null | tr -d '[:space:]' || true)
               if [ -n "$SMART_VER" ]; then
                 CANDS=()
@@ -1436,14 +1607,14 @@ jobs:
                   CANDS+=("https://github.com/vernesong/mihomo/releases/download/Prerelease-Alpha/mihomo-linux-${MIHOMO_ARCH}-alpha-smart-${VER_TAIL}.gz")
                 fi
                 for cand in "${CANDS[@]}"; do
-                  if curl -fsSLI --retry 2 --connect-timeout 10 --max-time 20 "$cand" >/dev/null 2>&1; then
+                  if curl -fsSLI --retry 2 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 20 "$cand" >/dev/null 2>&1; then
                     SMART_URL="$cand"
                     break
                   fi
                 done
               fi
               if [ -z "$SMART_URL" ]; then
-                REL_J=$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 \
+                REL_J=$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 30 \
                   -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GH_TOKEN" \
                   https://api.github.com/repos/vernesong/mihomo/releases/tags/Prerelease-Alpha 2>/dev/null || true)
                 SMART_URL=$(printf '%s\n' "$REL_J" \
@@ -1451,7 +1622,7 @@ jobs:
                   | awk 'NR==1' || true)
               fi
               if [ -z "$SMART_URL" ] || [ "$SMART_URL" = "null" ]; then
-                HTML=$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 https://github.com/vernesong/mihomo/releases/expanded_assets/Prerelease-Alpha 2>/dev/null || true)
+                HTML=$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 30 https://github.com/vernesong/mihomo/releases/expanded_assets/Prerelease-Alpha 2>/dev/null || true)
                 RP=$(printf '%s\n' "$HTML" | grep -oE "/vernesong/mihomo/releases/download/Prerelease-Alpha/mihomo-linux-${MIHOMO_ARCH}-(go[0-9]+-)?alpha-smart-[a-zA-Z0-9._-]+\.gz" | awk 'NR==1' || true)
                 [ -n "$RP" ] && SMART_URL="https://github.com${RP}"
               fi
@@ -1490,7 +1661,7 @@ jobs:
               echo "[RT] 已使用 Secret TYFZA1_FIT_SIGNING_KEY 作为 FIT 签名私钥"
             else
               echo "[RT] 下载默认 FIT Verified-Boot dev.key 并执行 SHA-256 校验..."
-              curl --fail --location --retry 3 --connect-timeout 15 --max-time 60 --speed-limit 512 --speed-time 20 \
+              curl --fail --location --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 60 --speed-limit 512 --speed-time 20 \
                 https://raw.githubusercontent.com/jameywine/GPL-for-GP3000/5090fbcb6ba743dd7b1314811ef557bad0460147/bootloader/Verified_Boot/verifed_key_06-04-2020/dev.key \
                 --output "$KEY_PATH"
               echo "bea80932793531fe263f62bf4de3ee95754ea7b9766eda23a418c22f06ce127f  ${KEY_PATH}" | sha256sum -c -
@@ -1593,6 +1764,10 @@ jobs:
             local elapsed=0 rc=0
             echo ">>> 等待后台任务完成: ${label}..."
             while kill -0 "$pid" 2>/dev/null; do
+              pstat=$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)
+              if [ -z "$pstat" ] || [[ "$pstat" == Z* ]]; then
+                break
+              fi
               if [ "$elapsed" -ge "$max_wait" ]; then
                 echo "::error::后台任务 '${label}' 超过 ${max_wait} 秒仍未完成，已强制终止！"
                 kill_tree "$pid" TERM
@@ -1757,8 +1932,8 @@ jobs:
                 "scripts/test_pe_sta_rx.py artifacts/pe-check" \
                 "scripts/test_pe_sta_tx.py artifacts/pe-check" \
                 "scripts/test_pe_host_headers.py artifacts/pe-check/pe-tx.bin"; do
-                script_p="${ps%% *}"
-                [ -f "$script_p" ] && timeout 180 artifacts/pe-test-env/bin/python $ps </dev/null
+                read -r -a ps_args <<< "$ps"
+                [ -f "${ps_args[0]}" ] && timeout 180 artifacts/pe-test-env/bin/python "${ps_args[@]}" </dev/null
               done
               rm -rf artifacts/pe-test-env artifacts/pe-check
             fi
@@ -1870,7 +2045,7 @@ jobs:
 
               YQ_TAG=""
               YQ_URL=""
-              YQ_API_J=$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 \
+              YQ_API_J=$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 30 \
                 -H "Accept: application/vnd.github+json" -H "Authorization: Bearer ${GH_TOKEN}" \
                 https://api.github.com/repos/mikefarah/yq/releases/latest 2>/dev/null || true)
               if [ -n "$YQ_API_J" ]; then
@@ -1880,7 +2055,7 @@ jobs:
               if [ -z "$YQ_URL" ] || [ "$YQ_URL" = "null" ]; then
                 YQ_URL="https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${YQ_ARCH}"
                 if [ -z "$YQ_TAG" ]; then
-                  EFF_URL=$(curl -fsSLI --retry 2 --connect-timeout 10 --max-time 20 -o /dev/null -w '%{url_effective}' https://github.com/mikefarah/yq/releases/latest 2>/dev/null || true)
+                  EFF_URL=$(curl -fsSLI --retry 2 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 20 -o /dev/null -w '%{url_effective}' https://github.com/mikefarah/yq/releases/latest 2>/dev/null || true)
                   YQ_TAG="${EFF_URL##*/}"
                 fi
               fi
@@ -1891,7 +2066,7 @@ jobs:
               fi
 
               echo "下载 yq (${YQ_VER} / ${YQ_ARCH}): ${YQ_URL}"
-              curl -fsSL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 120 --speed-limit 1024 --speed-time 30 \
+              curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 120 --speed-limit 1024 --speed-time 30 \
                 -o "${NIKKI_DST}/yq/files/yq" "$YQ_URL"
               [ -s "${NIKKI_DST}/yq/files/yq" ] && file "${NIKKI_DST}/yq/files/yq" | grep -qiE "ELF.*(aarch64|arm64)" \
                 || { echo "::error::下载的 yq (${YQ_ARCH}) 二进制 ELF 校验失败！"; exit 1; }
@@ -2086,6 +2261,8 @@ jobs:
                       rel_dp = os.path.relpath(dp, rdir).replace("\\", "/")
                       for fn in fns:
                           fp = os.path.join(dp, fn)
+                          if os.path.islink(fp):
+                              continue
                           try:
                               raw = open(fp, "rb").read()
                               if b"\x00" not in raw and b"\r\n" in raw:
@@ -2109,7 +2286,7 @@ jobs:
               if os.path.isfile(root_mk) and is_pkg_mk(root_mk):
                   dst = os.path.join(stage_dir, pkg)
                   shutil.rmtree(dst, ignore_errors=True)
-                  shutil.copytree(tmp_dir, dst)
+                  shutil.copytree(tmp_dir, dst, symlinks=True)
                   normalize_pkg(dst)
                   installed.append(dst)
               else:
@@ -2121,7 +2298,7 @@ jobs:
                           dname = pkg if rel == "." else os.path.basename(dp)
                           dst = os.path.join(stage_dir, dname)
                           shutil.rmtree(dst, ignore_errors=True)
-                          shutil.copytree(dp, dst)
+                          shutil.copytree(dp, dst, symlinks=True)
                           normalize_pkg(dst)
                           installed.append(dst)
                           dns[:] = []
@@ -2159,11 +2336,13 @@ jobs:
             echo "net.ipv4.tcp_congestion_control=bbr" > files/etc/sysctl.d/99-turboacc-bbr.conf
           fi
 
+          TZ_NAME_SQ="${TZ_NAME//\'/\'\\\'\'}"
+          TZ_POSIX_SQ="${TZ_POSIX//\'/\'\\\'\'}"
           {
             echo '#!/bin/sh'
             printf "LAN_IP='%s'\nHOSTNAME_VAL='%s'\nLOGIN_USER='%s'\nLOGIN_PASS_HASH='%s'\nHAS_CUSTOM_PASS='%s'\nCOUNTRY_CODE='%s'\nTZ_NAME='%s'\nTZ_POSIX='%s'\nENABLE_ARGON='%s'\n" \
               "${LAN_IP_VAL}" "${HOSTNAME_VAL}" "${LOGIN_USER_VAL}" "${LOGIN_PASS_HASH}" "${HAS_CUSTOM_PASS}" \
-              "${COUNTRY_VAL}" "${TZ_NAME}" "${TZ_POSIX}" "${ENABLE_ARGON}"
+              "${COUNTRY_VAL}" "${TZ_NAME_SQ}" "${TZ_POSIX_SQ}" "${ENABLE_ARGON}"
             cat << 'UCIEOF'
           if [ -n "${LAN_IP}" ]; then
             uci set network.lan.ipaddr="${LAN_IP}"
@@ -2198,11 +2377,25 @@ jobs:
           fi
 
           set_shadow_hash() {
-            local u="$1" h="$2"
+            local u="$1" h="$2" cur_h=""
             [ -f /etc/shadow ] || return 0
             if grep -q "^${u}:" /etc/shadow; then
-              TARGET_USER="$u" TARGET_HASH="$h" awk -F: 'BEGIN{OFS=":"} $1==ENVIRON["TARGET_USER"]{$2=ENVIRON["TARGET_HASH"]} {print}' /etc/shadow > /etc/shadow.tmp
-              mv -f /etc/shadow.tmp /etc/shadow
+              if [ -z "$h" ]; then
+                cur_h="$(awk -F: -v u="$u" '$1==u{print $2; exit}' /etc/shadow)"
+                # 保留系统升级时用户已自行设置的真实密码哈希，仅于空白或锁定状态套用默认空密码
+                case "$cur_h" in
+                  ""|"*"|"!"|"x") ;;
+                  *) return 0 ;;
+                esac
+              fi
+              (umask 077; TARGET_USER="$u" TARGET_HASH="$h" awk -F: 'BEGIN{OFS=":"} $1==ENVIRON["TARGET_USER"]{$2=ENVIRON["TARGET_HASH"]} {print}' /etc/shadow > /etc/shadow.tmp)
+              if [ -s /etc/shadow.tmp ]; then
+                chmod 0600 /etc/shadow.tmp
+                mv -f /etc/shadow.tmp /etc/shadow
+              else
+                rm -f /etc/shadow.tmp
+                return 1
+              fi
             else
               printf '%s:%s:0:0:99999:7:::\n' "$u" "$h" >> /etc/shadow
             fi
@@ -2220,7 +2413,7 @@ jobs:
               EFFECTIVE_USER_HASH=$(awk -F: '$1=="root"{print $2; exit}' /etc/shadow)
             fi
             set_shadow_hash "${LOGIN_USER}" "${EFFECTIVE_USER_HASH}"
-            if [ -f /etc/config/rpcd ] && ! grep -q "option username '${LOGIN_USER}'" /etc/config/rpcd; then
+            if [ -f /etc/config/rpcd ] && ! grep -qE "option[[:space:]]+username[[:space:]]+['\"]?${LOGIN_USER}['\"]?([[:space:]]|$)" /etc/config/rpcd; then
               uci add rpcd login >/dev/null
               uci set rpcd.@login[-1].username="${LOGIN_USER}"
               uci set rpcd.@login[-1].password='$p$'"${LOGIN_USER}"
@@ -2321,10 +2514,16 @@ jobs:
             cp -f /tmp/mod_plan/upstream_base.config "$out_cfg"
 
             # 仅移除非必要大型产物开关，完整保留上游 RTL9617C 目标架构、内核、luci-app-tyfza1-pon、OMCI、PE 与 FIT 配置
-            sed -i -E '/^(# )?CONFIG_(SDK|IB|MAKE_TOOLCHAIN|ALL|ALL_KMODS|ALL_NONSHARED|GDB|CCACHE)(=| is not set)/d' "$out_cfg"
+            sed -i -E '/^(# )?CONFIG_(SDK|IB|MAKE_TOOLCHAIN|ALL|ALL_KMODS|ALL_NONSHARED|GDB|CCACHE|LUCI_LANG_zh_Hans|PACKAGE_luci-i18n-base-zh-cn|PACKAGE_luci-i18n-firewall-zh-cn)(=| is not set)/d' "$out_cfg"
             sed -i '/CONFIG_FEED_nikki/d; /CONFIG_FEED_video/d' "$out_cfg"
             if [ "${ENABLE_CCACHE:-Y}" = "Y" ]; then
               sed -i -E '/^(# )?CONFIG_DEVEL(=| is not set)/d' "$out_cfg"
+            fi
+            if [ -n "${LAN_IP_VAL:-}" ]; then
+              sed -i -E '/^(# )?CONFIG_TARGET_PREINIT_IP(=| is not set)/d' "$out_cfg"
+            fi
+            if [ -n "${SQUASHFS_BLK_VAL:-}" ] && [ "${SQUASHFS_BLK_VAL}" != "default" ]; then
+              sed -i -E '/^(# )?CONFIG_TARGET_SQUASHFS_BLOCK_SIZE(=| is not set)/d' "$out_cfg"
             fi
 
             {
@@ -2350,7 +2549,6 @@ jobs:
                 echo "CONFIG_TARGET_PREINIT_IP=\"${LAN_IP_VAL}\""
               fi
               if [ -n "${SQUASHFS_BLK_VAL:-}" ] && [ "${SQUASHFS_BLK_VAL}" != "default" ]; then
-                sed -i '/^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=/d' "$out_cfg"
                 echo "CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=${SQUASHFS_BLK_VAL}"
               fi
             } >> "$out_cfg"
@@ -2432,15 +2630,23 @@ jobs:
                       cfg_text = drop_pkg(cfg_text, pkg)
                       lines.append(f"# CONFIG_PACKAGE_{pkg} is not set")
 
-          # 启用 Nikki 时：禁用原版 mihomo，并显式写入 curl（由 build.sh 从 packages feed 自动安装）与运行期核心依赖
+          # 启用 Nikki 时：禁用原版 mihomo 与互斥的 ip-tiny，并显式写入 curl 与运行期核心依赖
           if "nikki" in active_pos or "luci-app-nikki" in active_pos:
-              for m_pkg in ("mihomo", "mihomo-meta", "mihomo-alpha"):
+              for m_pkg in ("mihomo", "mihomo-meta", "mihomo-alpha", "ip-tiny"):
                   cfg_text = drop_pkg(cfg_text, m_pkg)
                   lines.append(f"# CONFIG_PACKAGE_{m_pkg} is not set")
               for req_pkg in ("curl", "ca-bundle", "yq", "kmod-dummy", "ip-full"):
                   if req_pkg not in active_neg:
                       cfg_text = drop_pkg(cfg_text, req_pkg)
                       lines.append(f"CONFIG_PACKAGE_{req_pkg}=y")
+
+          # 通用 APK 互斥套件自动消解（ip-full vs ip-tiny、dnsmasq-full vs dnsmasq）
+          if "ip-full" in active_pos:
+              cfg_text = drop_pkg(cfg_text, "ip-tiny")
+              lines.append("# CONFIG_PACKAGE_ip-tiny is not set")
+          if "dnsmasq-full" in active_pos:
+              cfg_text = drop_pkg(cfg_text, "dnsmasq")
+              lines.append("# CONFIG_PACKAGE_dnsmasq is not set")
 
           # 自动扫描已落盘本地 package/* 的 DEPENDS:=，把上游 packages/luci feed 依赖显式写入配置，
           # 确保 build.sh 选择性 feeds install 不会漏装本地插件的外部库依赖
@@ -2602,6 +2808,9 @@ jobs:
           FOUND_ARTIFACTS_ALL=()
           STD_SYSUP_SIZE=0
           PRO_SYSUP_SIZE=0
+          STD_SYSUP_SHA=""
+          PRO_SYSUP_SHA=""
+          PRO_EXPECT_EMBED_MIHOMO="false"
 
           for EDITION in "${VARIANT_ARR[@]}"; do
             PASS_START=$(date +%s)
@@ -2667,35 +2876,27 @@ jobs:
             # 三阶容错：-j$(nproc) -> -j(nproc-2) -> MAKEFLAGS="V=s" 穿透 build.sh + 直连 make -j1 V=s 兜底确保输出真实报错命令
             BUILD_LOG="$TYFZA1_ROOT/artifacts/build-${EDITION}.log"
             MAKE_RC=0
-            set +e
-            TYFZA1_CONFIG="$EDITION_CFG_REL" sh port/scripts/build.sh sources/openwrt "$BUILD_JOBS" </dev/null 2>&1 | tee "$BUILD_LOG"
-            MAKE_RC=${PIPESTATUS[0]}
-            set -e
+            run_logged_make "$BUILD_LOG" overwrite env TYFZA1_CONFIG="$EDITION_CFG_REL" sh port/scripts/build.sh sources/openwrt "$BUILD_JOBS" || MAKE_RC=$?
             if [ "$MAKE_RC" -ne 0 ]; then
-              [ "$CANCELLED" -eq 1 ] || [ "$MAKE_RC" -ge 128 ] && exit "$MAKE_RC"
+              if [ "$CANCELLED" -eq 1 ] || [ "$MAKE_RC" -gt 128 ]; then exit "$MAKE_RC"; fi
               echo "::warning::[${EDITION}] build.sh 多线程遇偶发中断 (exit ${MAKE_RC})，先降并发至 ${RETRY_JOBS} 快速重试..."
-              set +e
-              TYFZA1_CONFIG="$EDITION_CFG_REL" sh port/scripts/build.sh sources/openwrt "$RETRY_JOBS" </dev/null 2>&1 | tee -a "$BUILD_LOG"
-              MAKE_RC=${PIPESTATUS[0]}
-              set -e
+              MAKE_RC=0
+              run_logged_make "$BUILD_LOG" append env TYFZA1_CONFIG="$EDITION_CFG_REL" sh port/scripts/build.sh sources/openwrt "$RETRY_JOBS" || MAKE_RC=$?
               if [ "$MAKE_RC" -ne 0 ]; then
-                [ "$CANCELLED" -eq 1 ] || [ "$MAKE_RC" -ge 128 ] && exit "$MAKE_RC"
+                if [ "$CANCELLED" -eq 1 ] || [ "$MAKE_RC" -gt 128 ]; then exit "$MAKE_RC"; fi
                 echo "::warning::[${EDITION}] 降并发重试仍失败 (exit ${MAKE_RC})，通过 MAKEFLAGS=\"V=s\" 穿透 build.sh 单线程输出完整报错栈..."
                 echo "===== 失败现场磁盘与 Rootfs 体积诊断 ====="
                 df -hT / || true
                 du -sh "$OWRT_DIR"/build_dir/target-*/root-* "$OWRT_DIR"/build_dir/target-*/linux-* "$OWRT_DIR"/bin/targets/*/* 2>/dev/null || true
-                set +e
-                MAKEFLAGS="V=s" TYFZA1_CONFIG="$EDITION_CFG_REL" sh port/scripts/build.sh sources/openwrt 1 </dev/null 2>&1 | tee -a "$BUILD_LOG"
-                MAKE_RC=${PIPESTATUS[0]}
-                set -e
+                MAKE_RC=0
+                run_logged_make "$BUILD_LOG" append env MAKEFLAGS="V=s" TYFZA1_CONFIG="$EDITION_CFG_REL" sh port/scripts/build.sh sources/openwrt 1 || MAKE_RC=$?
                 if [ "$MAKE_RC" -ne 0 ]; then
+                  if [ "$CANCELLED" -eq 1 ] || [ "$MAKE_RC" -gt 128 ]; then exit "$MAKE_RC"; fi
                   # 若 build.sh 内部屏蔽了 MAKEFLAGS 导致仍提示重新执行 V=s，则直连 make -C sources/openwrt -j1 V=s 捕获精确失败命令
                   if tail -n 30 "$BUILD_LOG" | grep -q 're-run make with -j1 V=s'; then
                     echo "===== build.sh 屏蔽了 MAKEFLAGS，直连 make -C sources/openwrt -j1 V=s 抓取精确出错命令 ====="
-                    set +e
-                    make -C "$OWRT_DIR" -j1 V=s </dev/null 2>&1 | tee -a "$BUILD_LOG"
-                    MAKE_RC=${PIPESTATUS[0]}
-                    set -e
+                    MAKE_RC=0
+                    run_logged_make "$BUILD_LOG" append make -C "$OWRT_DIR" -j1 V=s || MAKE_RC=$?
                   fi
                   if [ "$MAKE_RC" -ne 0 ]; then
                     echo "===== [${EDITION}] 编译日志最后 45 行原始输出 ====="
@@ -2798,9 +2999,17 @@ jobs:
             COLLECTED_FILES+=("$SYSUP_NAME")
             FOUND_ARTIFACTS_ALL+=("SYSUPGRADE.BIN")
             SYSUP_BYTES=$(stat -c%s "$OUT_DIR/$SYSUP_NAME")
+            SYSUP_SHA=$(sha256sum "$OUT_DIR/$SYSUP_NAME" | awk '{print $1}')
             SYSUP_MAGIC=$(detect_magic_tag "$OUT_DIR/$SYSUP_NAME")
-            if [ "$EDITION" = "Std" ]; then STD_SYSUP_SIZE="$SYSUP_BYTES"; else PRO_SYSUP_SIZE="$SYSUP_BYTES"; fi
-            echo "[OK] 归档: ${SYSUP_NAME} ($((SYSUP_BYTES / 1048576)) MiB · ${SYSUP_MAGIC})"
+            if [ "$EDITION" = "Std" ]; then
+              STD_SYSUP_SIZE="$SYSUP_BYTES"
+              STD_SYSUP_SHA="$SYSUP_SHA"
+            else
+              PRO_SYSUP_SIZE="$SYSUP_BYTES"
+              PRO_SYSUP_SHA="$SYSUP_SHA"
+              [ "$EXPECT_MIHOMO_BIN" = "true" ] && PRO_EXPECT_EMBED_MIHOMO="true"
+            fi
+            echo "[OK] 归档: ${SYSUP_NAME} ($((SYSUP_BYTES / 1048576)) MiB · ${SYSUP_MAGIC} · sha256=${SYSUP_SHA:0:12})"
 
             if [ "${IMG_FMT_MODE:-all}" != "sysupgrade" ] && [ -s "$REL_STAGE/tyfza1-telnet-install.tar.gz" ]; then
               TELNET_NAME="${PREFIX}-telnet-install.tar.gz"
@@ -2854,20 +3063,87 @@ jobs:
             ccache -s || true
           fi
 
-          # 增量双版本体积防呆检测：确保 Pro 固件确实写入了增量插件
+          # Pro 实装校验（扫描 Rootfs APK/OPKG 数据库与 Manifest，确认每个 Pro 模块均真正打包入镜像）
+          if [ -f /tmp/mod_plan/audit-Pro.json ]; then
+            python3 - "$OWRT_DIR" << 'PYEOF'
+          import glob
+          import json
+          import os
+          import re
+          import sys
+
+          owrt_dir = sys.argv[1]
+          with open("/tmp/mod_plan/audit-Pro.json", encoding="utf-8") as af:
+              audit = json.load(af)
+          expected_pkgs = set(audit.get("active_pro") or []) | set(audit.get("active_ext_pro") or [])
+          if not expected_pkgs:
+              sys.exit(0)
+
+          db_files = sorted(set(
+              glob.glob(os.path.join(owrt_dir, "build_dir/target-*/root-*/lib/apk/db/installed"))
+              + glob.glob(os.path.join(owrt_dir, "build_dir/target-*/root-*/usr/lib/opkg/status"))
+              + glob.glob(os.path.join(owrt_dir, "build_dir/target-*/linux-*/target-dir-*/lib/apk/db/installed"))
+              + glob.glob(os.path.join(owrt_dir, "build_dir/target-*/linux-*/target-dir-*/usr/lib/opkg/status"))
+              + glob.glob(os.path.join(owrt_dir, "bin/targets/*/*/*.manifest"))
+          ))
+
+          installed_pkgs = set()
+          for dbp in db_files:
+              try:
+                  with open(dbp, encoding="utf-8", errors="ignore") as f:
+                      content = f.read()
+              except Exception:
+                  continue
+              if dbp.endswith("installed"):
+                  installed_pkgs.update(re.findall(r'^P:([a-zA-Z0-9._+-]+)$', content, flags=re.M))
+              elif dbp.endswith("status"):
+                  installed_pkgs.update(re.findall(r'^Package:\s*([a-zA-Z0-9._+-]+)$', content, flags=re.M))
+              elif dbp.endswith(".manifest"):
+                  installed_pkgs.update(re.findall(r'^([a-zA-Z0-9._+-]+)\s+-\s+', content, flags=re.M))
+
+          if db_files:
+              missing = sorted(expected_pkgs - installed_pkgs)
+              if missing:
+                  print(f"::error::[Pro 实装校验失败] 以下 Pro 模块未出现在最终 Rootfs / Manifest 清单中: {missing}", file=sys.stderr)
+                  sys.exit(1)
+              print(f"[OK][Pro 实装校验] 已于 Rootfs/Manifest ({len(db_files)} 份清单) 确认全部 {len(expected_pkgs)} 个 Pro 套件已写入: {sorted(expected_pkgs)}")
+          else:
+              print("::warning::[Pro 实装校验] 未找到 Rootfs 套件清单文件，改由映像 SHA-256 与分级体积校验把关。")
+          PYEOF
+          fi
+
+          # 增量双版本分级体积 + SHA-256 差异防呆检测（兼容去 nikki 仅留纯 C rtp2httpd、external 模式等轻量 Pro 被块对齐吸收的场景）
           if [ "${#VARIANT_ARR[@]}" -eq 2 ] && [ -f /tmp/mod_plan/audit-Pro.json ]; then
             HAS_GLOBAL_PRO=$(jq -r '((.active_pro | length) + (.active_ext_pro | length)) > 0' /tmp/mod_plan/audit-Pro.json)
             HAS_PRO_NEG=$(jq -r 'any(.[]; .neg == true)' /tmp/mod_plan/pro_modules.json 2>/dev/null || echo "false")
-            if [ "$HAS_GLOBAL_PRO" = "true" ] && [ "$PRO_SYSUP_SIZE" -gt 0 ] && [ "$STD_SYSUP_SIZE" -gt 0 ]; then
-              if [ "$PRO_SYSUP_SIZE" -le "$STD_SYSUP_SIZE" ]; then
-                if [ "$HAS_PRO_NEG" = "true" ]; then
-                  echo "::warning::Pro sysupgrade (${PRO_SYSUP_SIZE}B) <= Std (${STD_SYSUP_SIZE}B)，因 PRO_MODULES 包含负号排除项，已降级为告警放行。"
-                else
-                  echo "::error::异常检测：TYFZA1 Pro sysupgrade (${PRO_SYSUP_SIZE}B) 未大于 Std (${STD_SYSUP_SIZE}B)，请检查 Pro 插件是否正确打包！"
+            if [ "$HAS_GLOBAL_PRO" = "true" ]; then
+              [ "$PRO_SYSUP_SIZE" -gt 0 ] || { echo "::error::异常检测：TYFZA1 Pro sysupgrade 大小为 0！"; exit 1; }
+              if [ -n "$STD_SYSUP_SHA" ] && [ -n "$PRO_SYSUP_SHA" ] && [ "$PRO_SYSUP_SHA" = "$STD_SYSUP_SHA" ]; then
+                echo "::error::异常检测：TYFZA1 Pro 与 Std sysupgrade SHA-256 完全相同 (${PRO_SYSUP_SHA:0:12})，Pro 插件未正确写入固件！"
+                exit 1
+              fi
+              if [ "$HAS_PRO_NEG" = "true" ]; then
+                echo "[OK][Pro 校验] 含主动排除模块(-pkg)，Pro=${PRO_SYSUP_SIZE}B / Std=${STD_SYSUP_SIZE}B，SHA-256 差异验证通过。"
+              elif [ "$PRO_EXPECT_EMBED_MIHOMO" = "true" ]; then
+                if [ "$PRO_SYSUP_SIZE" -le "$STD_SYSUP_SIZE" ]; then
+                  echo "::error::异常检测：已内置 Nikki/mihomo 核心，但 TYFZA1 Pro (${PRO_SYSUP_SIZE}B) 未大于 Std (${STD_SYSUP_SIZE}B)！"
                   exit 1
                 fi
+                echo "[OK][重装 Pro 校验] Std=${STD_SYSUP_SIZE}B -> Pro=${PRO_SYSUP_SIZE}B (+$((PRO_SYSUP_SIZE - STD_SYSUP_SIZE))B)，SHA-256 差异验证通过。"
               else
-                echo "[OK] 体积校验通过: Std=$((STD_SYSUP_SIZE / 1048576)) MiB -> Pro=$((PRO_SYSUP_SIZE / 1048576)) MiB"
+                if [ "$PRO_SYSUP_SIZE" -gt "$STD_SYSUP_SIZE" ]; then
+                  echo "[OK][轻量 Pro 校验] Std=${STD_SYSUP_SIZE}B -> Pro=${PRO_SYSUP_SIZE}B (+$((PRO_SYSUP_SIZE - STD_SYSUP_SIZE))B)，SHA-256 差异验证通过。"
+                elif [ "$PRO_SYSUP_SIZE" -eq "$STD_SYSUP_SIZE" ]; then
+                  echo "[OK][轻量 Pro 校验] Pro 与 Std 体积相同 (${PRO_SYSUP_SIZE}B，增量已由 SquashFS/FIT 块对齐吸收)，SHA-256 已变更 (${STD_SYSUP_SHA:0:12} -> ${PRO_SYSUP_SHA:0:12})，校验通过。"
+                else
+                  SHRINK=$((STD_SYSUP_SIZE - PRO_SYSUP_SIZE))
+                  if [ "$SHRINK" -le 65536 ]; then
+                    echo "::warning::[轻量 Pro 校验] Pro (${PRO_SYSUP_SIZE}B) 略小于 Std (${STD_SYSUP_SIZE}B) (-${SHRINK}B，属 SquashFS 压缩边界波动)，SHA-256 已变更且实装校验通过。"
+                  else
+                    echo "::error::异常检测：轻量 Pro (${PRO_SYSUP_SIZE}B) 异常缩水超过 64KiB（Std=${STD_SYSUP_SIZE}B，差值 -${SHRINK}B）！"
+                    exit 1
+                  fi
+                fi
               fi
             fi
           fi
@@ -2892,7 +3168,8 @@ jobs:
           PYEOF
           )
 
-          FILES_JSON=$(printf '%s\n' "${COLLECTED_FILES[@]}" | jq -R . | jq -s .)
+          FILES_JSON='[]'
+          [ "${#COLLECTED_FILES[@]}" -gt 0 ] && FILES_JSON=$(printf '%s\n' "${COLLECTED_FILES[@]}" | jq -R . | jq -s .)
           ARTS_JSON='[]'
           [ "${#FOUND_ARTIFACTS_ALL[@]}" -gt 0 ] && ARTS_JSON=$(printf '%s\n' "${FOUND_ARTIFACTS_ALL[@]}" | sort -u | jq -R . | jq -s .)
           jq -n \
@@ -2930,7 +3207,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 7. 上传已校验固件产物 (Upload Firmware Artifacts · 单目录扁平结构)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: tyfza1-firmwares-${{ needs.prepare.outputs.tyfza1_short }}-${{ github.run_id }}
           path: collected_firmware/*
@@ -2939,7 +3216,7 @@ jobs:
 
       - name: 8. 上传编译日志与诊断配置 (Upload Build & Diagnostic Logs)
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: tyfza1-build-logs-${{ needs.prepare.outputs.tyfza1_short }}-${{ github.run_id }}
           path: |
@@ -2965,7 +3242,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: 下载编译成果 (Download Firmware Artifacts)
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tyfza1-firmwares-${{ needs.prepare.outputs.tyfza1_short }}-${{ github.run_id }}
           path: all_firmwares
@@ -3210,6 +3487,8 @@ jobs:
           ])
           if rmeta.get("sched_marker"): notes_parts.append(f"<!-- SCHED_BUILD_DAY:{rmeta['sched_marker']} -->")
           if rmeta.get("auto_build_day"): notes_parts.append(f"<!-- AUTO_BUILD_DAY:{rmeta['auto_build_day']} -->")
+          if rmeta.get("up_check_marker"): notes_parts.append(f"<!-- LAST_UPSTREAM_CHECK_DAY:{rmeta['up_check_marker']} -->")
+          if rmeta.get("sc_check_marker"): notes_parts.append(f"<!-- LAST_SCHED_CHECK_DAY:{rmeta['sc_check_marker']} -->")
           notes_parts.append("")
 
           open("release_notes.md", "w", encoding="utf-8").write("\n".join(notes_parts))
@@ -3219,7 +3498,7 @@ jobs:
           PYEOF
 
       - name: 发布至 GitHub Releases (Create Unified Release)
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
         with:
           tag_name: ${{ steps.prep_release.outputs.release_tag }}
           target_commitish: ${{ github.sha }}
@@ -3242,6 +3521,7 @@ jobs:
           python3 - << 'PYEOF'
           import json
           import os
+          import random
           import re
           import sys
           import time
@@ -3253,6 +3533,10 @@ jobs:
           keep_manual = int(cfg.get("keep_manual", 1))
           keep_auto = int(cfg.get("keep_auto", 2))
           current_tag = os.environ.get("CURRENT_RELEASE_TAG", "").strip()
+          try:
+              max_retries = max(1, min(10, int((os.environ.get("PROBE_MAX_RETRIES") or "5").strip())))
+          except ValueError:
+              max_retries = 5
 
           if keep_manual == 0 and keep_auto == 0:
               print("KEEP_MANUAL_RELEASES 与 KEEP_AUTO_RELEASES 均为 0，跳过全部旧版清理。")
@@ -3265,22 +3549,31 @@ jobs:
               "User-Agent": "tyfza1-release-pruner",
           }
 
-          def gh_req(method: str, url: str, max_attempts: int = 3):
+          def gh_req(method: str, url: str, max_attempts: int = max_retries):
               last_err = None
               for attempt in range(1, max_attempts + 1):
                   try:
                       req = urllib.request.Request(url, headers=headers, method=method)
-                      with urllib.request.urlopen(req, timeout=20) as resp:
+                      with urllib.request.urlopen(req, timeout=25) as resp:
                           body = resp.read().decode("utf-8", errors="ignore")
                           return resp.status, (json.loads(body) if body.strip() else None)
                   except urllib.error.HTTPError as he:
-                      if he.code in (404, 422):
+                      ra = he.headers.get("Retry-After") if he.headers else None
+                      rem = he.headers.get("X-RateLimit-Remaining") if he.headers else None
+                      is_rate_limit = (he.code == 429) or (he.code == 403 and (ra is not None or rem == "0"))
+                      if he.code in (404, 422) or (he.code == 403 and not is_rate_limit):
                           raise
                       last_err = he
+                      wait_s = min(60, 5 * (2 ** (attempt - 1))) + random.randint(0, 4)
+                      if ra and ra.isdigit():
+                          wait_s = min(90, max(wait_s, int(ra)))
+                      if attempt < max_attempts:
+                          time.sleep(wait_s)
                   except Exception as e:
                       last_err = e
-                  if attempt < max_attempts:
-                      time.sleep(attempt * 3)
+                      wait_s = min(60, 5 * (2 ** (attempt - 1))) + random.randint(0, 4)
+                      if attempt < max_attempts:
+                          time.sleep(wait_s)
               raise last_err
 
           TAG_RE = re.compile(r'^TYFZA1-\d{4}\.\d{2}\.\d{2}-\d{6}-r\d+$')
@@ -3360,7 +3653,7 @@ jobs:
   sync_release_status:
     name: 回写排程执行结果至发布页 (Sync Schedule Status to Release)
     needs: [prepare, build, release]
-    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && github.event_name == 'schedule' && ((needs.prepare.outputs.should_build == 'false' && needs.prepare.outputs.sync_release_status == 'true') || needs.build.result == 'failure' || needs.release.result == 'failure') }}
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.build_only != 'true' && ((needs.prepare.outputs.should_build == 'false' && needs.prepare.outputs.sync_release_status == 'true') || (needs.prepare.outputs.should_build == 'true' && (needs.build.result == 'failure' || needs.release.result == 'failure'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -3375,6 +3668,7 @@ jobs:
           REPO_FULL: ${{ github.repository }}
           RUN_NUMBER: ${{ github.run_number }}
           RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           BUILD_RESULT: ${{ needs.build.result }}
           RELEASE_RESULT: ${{ needs.release.result }}
           RELEASE_META_JSON: ${{ needs.prepare.outputs.release_meta_json }}
@@ -3394,10 +3688,14 @@ jobs:
           repo = os.environ["REPO_FULL"]
           run_num = os.environ.get("RUN_NUMBER", "")
           run_id = os.environ.get("RUN_ID", "")
+          run_url = os.environ.get("RUN_URL", "")
           build_res = os.environ.get("BUILD_RESULT", "")
           release_res = os.environ.get("RELEASE_RESULT", "")
           rmeta = json.loads(os.environ["RELEASE_META_JSON"])
-          max_retries = max(1, min(10, int(os.environ.get("PROBE_MAX_RETRIES", "5") or "5")))
+          try:
+              max_retries = max(1, min(10, int((os.environ.get("PROBE_MAX_RETRIES") or "5").strip())))
+          except ValueError:
+              max_retries = 5
 
           headers = {
               "Accept": "application/vnd.github+json",
@@ -3460,11 +3758,12 @@ jobs:
                   target_rel = r
                   break
           if target_rel is None:
-              target_rel = pub[0]
+              print("::warning::未找到本工作流托管的 TYFZA1 Release（为保护外部/手动创建的 Release，已跳过本次描述回写）。")
+              sys.exit(0)
 
           rel_id = target_rel["id"]
           rel_tag = target_rel.get("tag_name") or ""
-          old_body = target_rel.get("body") or ""
+          old_body = (target_rel.get("body") or "").replace("\r\n", "\n")
 
           # 提取既有的历史执行记录行（最多保留前 9 条 + 本次最新 1 条 = 10 条）
           history_rows = []
@@ -3477,12 +3776,14 @@ jobs:
 
           tz_name = rmeta.get("tz_name", "Asia/Shanghai")
           commit_short = rmeta.get("tyfza1_short", "")
+          is_failure_run = (build_res == "failure" or release_res == "failure")
+          log_link = f"（[查看日志]({run_url})）" if run_url else f"（Actions #{run_id}）"
           if build_res == "failure":
               result_badge = "❌ 触发编译但构建失败"
-              detail = f"{rmeta.get('change_reason', '')}（Build #{run_num} 编译异常，请前往 Actions #{run_id} 查看日志；原发布固件未作任何改动）"
+              detail = f"{rmeta.get('change_reason', '')}（Build #{run_num} 编译异常，既有固件未受影响，将于下个槽位自动重试）{log_link}"
           elif release_res == "failure":
               result_badge = "❌ 编译完成但发布阶段失败"
-              detail = f"{rmeta.get('change_reason', '')}（Build #{run_num} 发布上传异常，请前往 Actions #{run_id} 查看日志；原发布固件未作任何改动）"
+              detail = f"{rmeta.get('change_reason', '')}（Build #{run_num} 发布上传异常，既有固件未受影响）{log_link}"
           else:
               result_badge = rmeta.get("result_badge", "⏭️ 跳过编译")
               commit_tail = f"（远端最新 Commit `{commit_short}`，未重编固件）" if commit_short and commit_short != "unknown" else "（未重编固件）"
@@ -3529,6 +3830,20 @@ jobs:
                   new_body = old_body[:m_meta.start()].rstrip() + "\n\n" + status_md + "\n" + old_body[m_meta.start():]
               else:
                   new_body = old_body.rstrip() + "\n\n" + status_md + "\n"
+
+          # 仅在非失败时写入当日完成标记（失败时刻意不写，让下个排程槽位可自动补检/重试）
+          def upsert_marker(body_txt: str, m_name: str, m_val: str) -> str:
+              if not m_val:
+                  return body_txt
+              tag_str = f"<!-- {m_name}:{m_val} -->"
+              pat = rf'<!--\s*{re.escape(m_name)}:[^\n>]*\s*-->'
+              if re.search(pat, body_txt):
+                  return re.sub(pat, lambda _: tag_str, body_txt, count=1)
+              return body_txt.rstrip() + "\n" + tag_str + "\n"
+
+          if not is_failure_run:
+              new_body = upsert_marker(new_body, "LAST_UPSTREAM_CHECK_DAY", rmeta.get("up_check_marker", ""))
+              new_body = upsert_marker(new_body, "LAST_SCHED_CHECK_DAY", rmeta.get("sc_check_marker", ""))
 
           # 严格仅 PATCH body 字段，绝不修改任何固件附件、Tag 或发布属性
           gh_req("PATCH", f"https://api.github.com/repos/{repo}/releases/{rel_id}", {"body": new_body})
