@@ -35,8 +35,8 @@ env:
   TYFZA1_REPO: 'https://github.com/LeoooChen/PonWRT-TYFZA1.git'
   TYFZA1_BRANCH: 'default'       # 上游分支或 Tag（default = 自动跟随上游仓库默认分支，如 main）
   RUNTIME_INPUTS_REPO: 'LeoooChen/PonWRT-TYFZA1'
-  RUNTIME_INPUTS_TAG: 'v0.1.0-alpha'
-  RUNTIME_INPUTS_ASSET: 'tyfza1-runtime-inputs-v1.tar.gz'
+  RUNTIME_INPUTS_TAG: 'auto'     # auto = 自动从上游最新 build-release.yml 提取（回退 v0.1.0-alpha）；亦可手动锁定指定 Tag
+  RUNTIME_INPUTS_ASSET: 'auto'   # auto = 自动从上游最新 build-release.yml 提取（回退 tyfza1-runtime-inputs-v1.tar.gz）
   BASE_CONFIG_FILE: ''           # 可选：仓库内自定义基础 .config 路径；留空 '' 则自动解析 build.sh 默认配置
 
   # ---------------------------------------------------------------------------
@@ -143,7 +143,7 @@ env:
   UPX_COMPRESS_BINS: 'Y'         # 预置 arm64 mihomo 与 yq 压缩开关（Y = 启用 UPX --best --lzma 极致压缩并校验，较 -9 多省 ~5 MiB / N = 不压缩）
   SQUASHFS_BLOCK_SIZE: '1024'    # SquashFS 压缩块大小 (KiB)：1024（推荐，较默认 256K 再省 ~1.5~2.5 MiB 防超 32.09 MiB OEM 分区上限）/ 512 / 256 / default
   MIHOMO_EMBED_MODE: 'embed'     # Pro 版 mihomo 核心部署方式：embed = 预置进固件 SquashFS（默认）/ external = 不内置核心（再省 ~9 MiB，刷机后写入 overlay）
-  RUST_TOOLCHAIN_VER: 'auto'     # OMCI Rust 编译器版本（auto = 自动从上游 build-release.yml 提取，默认回退 1.96.1）
+  RUST_TOOLCHAIN_VER: 'stable'   # OMCI Rust 编译器版本（stable = 每次拉取最新稳定版，失败自动回退上游 build-release.yml 锁定版；亦支持 auto 或指定版本号）
   RUN_REGRESSION_CHECKS: 'Y'     # 官方驱动/存储/板级/LuCI 回归测试（完全对应 build-release.yml 校验项；Y = 启用 / N = 跳过）
   RUN_PE_DEEP_CHECKS: 'N'        # 深度 PE 固件模拟与 Wi-Fi 清理测试（对应 pr-checks.yml & network-feedback-checks.yml；默认 N 省时）
   KEEP_MANUAL_RELEASES: '1'      # 仅保留最近 N 次「手动编译」发布（默认 1；设为 0 表示不清理手动与历史旧版发布）
@@ -322,8 +322,8 @@ jobs:
 
           REPO_URL="${TYFZA1_REPO:-https://github.com/LeoooChen/PonWRT-TYFZA1.git}"
           RT_REPO="${RUNTIME_INPUTS_REPO:-LeoooChen/PonWRT-TYFZA1}"
-          RT_TAG="${RUNTIME_INPUTS_TAG:-v0.1.0-alpha}"
-          RT_ASSET="${RUNTIME_INPUTS_ASSET:-tyfza1-runtime-inputs-v1.tar.gz}"
+          RT_TAG="${RUNTIME_INPUTS_TAG:-auto}"
+          RT_ASSET="${RUNTIME_INPUTS_ASSET:-auto}"
           DEV_PROF="${DEVICE_PROFILE:-tyfza1_rtl9617c}"
           DEV_NAME="${DEVICE_NAME:-TYFZA1 (2.5G 口版 · RTL9617C)}"
           DEV_SPEC="${DEVICE_SPEC:-RTL9617C 四核 Cortex-A55 (arm64) · 2.5G LAN · 原生 PE/OMCI · FIT 签名}"
@@ -349,7 +349,7 @@ jobs:
           INC_APK=$(norm_yn "${INCLUDE_APK_TARBALL:-Y}")
           INC_SRC=$(norm_yn "${INCLUDE_SOURCE_ARCHIVE:-Y}")
           INC_META=$(norm_yn "${INCLUDE_METADATA:-Y}")
-          RUST_VER="${RUST_TOOLCHAIN_VER:-auto}"
+          RUST_VER="${RUST_TOOLCHAIN_VER:-stable}"
 
           CCACHE_LIMIT="${CCACHE_MAX_SIZE:-1.5G}"
           if [[ ! "$CCACHE_LIMIT" =~ ^[0-9]+(\.[0-9]+)?[MGKmgk]$ ]]; then
@@ -991,12 +991,12 @@ jobs:
           effective_fp = ";".join(effective_fp_parts)
 
           labels = {
-              "branch": "TYFZA1 分支", "tyfza1": "PonWRT-TYFZA1 主线提交",
+              "repo": "上游源码仓库", "branch": "TYFZA1 分支", "tyfza1": "PonWRT-TYFZA1 主线提交",
               "nikki": "Nikki 插件上游", "rtp": "rtp2httpd 插件上游", "mihomo": "mihomo Alpha-Smart 核心",
           }
           diffs = [
               f"{labels[k]} ({last_map.get(k, '无')} -> {cur_map.get(k, '无')})"
-              for k in ("branch", "tyfza1", "nikki", "rtp", "mihomo")
+              for k in ("repo", "branch", "tyfza1", "nikki", "rtp", "mihomo")
               if k in cur_map and last_map
               and cur_map.get(k) not in ("", "unknown")
               and cur_map.get(k) != last_map.get(k)
@@ -1555,14 +1555,17 @@ jobs:
             if [ -n "${TYFZA1_COMMIT:-}" ] && [ "${#TYFZA1_COMMIT}" -eq 40 ]; then
               CUR_HEAD=$(git -C tyfza1 rev-parse HEAD 2>/dev/null || true)
               if [ "$CUR_HEAD" != "$TYFZA1_COMMIT" ]; then
+                COMMIT_OK=0
                 for f_try in 1 2 3; do
                   if timeout 180 git -C tyfza1 "${GIT_NET_OPTS[@]}" fetch --depth 1 origin "$TYFZA1_COMMIT" </dev/null && git -C tyfza1 checkout --detach "$TYFZA1_COMMIT"; then
-                    break
+                    COMMIT_OK=1; break
                   fi
                   echo "[SRC] 检出锁定提交失败或超时 (第 ${f_try}/3 次)"
-                  [ "$f_try" -eq 3 ] && exit 1
                   sleep $((f_try * 4))
                 done
+                if [ "$COMMIT_OK" -ne 1 ]; then
+                  timeout 240 git -C tyfza1 "${GIT_NET_OPTS[@]}" fetch --depth 50 origin "$BRANCH_NAME" </dev/null && git -C tyfza1 checkout --detach "$TYFZA1_COMMIT"
+                fi
               fi
             fi
             echo "[SRC] PonWRT-TYFZA1 源码拉取完成"
@@ -1637,38 +1640,26 @@ jobs:
             PID_MIHOMO=$!
           fi
 
-          # 并发拉取 TYFZA1 运行时资源包与 FIT Verified-Boot 签名密钥（完全对齐 build-release.yml 并带超时防卡死）
+          # 并发拉取 FIT Verified-Boot 签名密钥（运行时资源包在源码拉取后自动从上游 build-release.yml 提取最新版 Tag/Asset）
           (
             set -euo pipefail
-            echo "[RT] 开始下载 TYFZA1 运行时资源包 (${RT_REPO} @ ${RT_TAG} / ${RT_ASSET})..."
             mkdir -p "$GITHUB_WORKSPACE/tyfza1_runtime/runtime-inputs" "$GITHUB_WORKSPACE/tyfza1_runtime/signing"
-            for attempt in 1 2 3; do
-              if timeout 180 gh release download "$RT_TAG" --repo "$RT_REPO" \
-                --pattern "$RT_ASSET" --dir "$GITHUB_WORKSPACE/tyfza1_runtime" --clobber </dev/null; then
-                break
-              fi
-              echo "[RT] 资源包下载失败或超时 (第 ${attempt}/3 次)"
-              [ "$attempt" -eq 3 ] && exit 1
-              sleep $((attempt * 4))
-            done
-            tar -xzf "$GITHUB_WORKSPACE/tyfza1_runtime/${RT_ASSET}" -C "$GITHUB_WORKSPACE/tyfza1_runtime/runtime-inputs"
-
             umask 077
             KEY_PATH="$GITHUB_WORKSPACE/tyfza1_runtime/signing/dev.key"
             CRT_PATH="$GITHUB_WORKSPACE/tyfza1_runtime/signing/dev.crt"
             if [ -n "${FIT_SIGNING_KEY:-}" ]; then
               printf '%s\n' "$FIT_SIGNING_KEY" > "$KEY_PATH"
-              echo "[RT] 已使用 Secret TYFZA1_FIT_SIGNING_KEY 作为 FIT 签名私钥"
+              echo "[SIGN] 已使用 Secret TYFZA1_FIT_SIGNING_KEY 作为 FIT 签名私钥"
             else
-              echo "[RT] 下载默认 FIT Verified-Boot dev.key 并执行 SHA-256 校验..."
+              echo "[SIGN] 下载默认 FIT Verified-Boot dev.key 并执行 SHA-256 校验..."
               curl --fail --location --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 60 --speed-limit 512 --speed-time 20 \
                 https://raw.githubusercontent.com/jameywine/GPL-for-GP3000/5090fbcb6ba743dd7b1314811ef557bad0460147/bootloader/Verified_Boot/verifed_key_06-04-2020/dev.key \
                 --output "$KEY_PATH"
               echo "bea80932793531fe263f62bf4de3ee95754ea7b9766eda23a418c22f06ce127f  ${KEY_PATH}" | sha256sum -c -
-              echo "[RT] 默认 FIT dev.key 校验通过"
+              echo "[SIGN] 默认 FIT dev.key 校验通过"
             fi
             openssl req -new -x509 -key "$KEY_PATH" -out "$CRT_PATH" -subj /CN=TYFZA1-FIT -days 3650
-            echo "[RT] 运行时资源与 FIT 证书生成完成"
+            echo "[SIGN] FIT 签名证书生成完成"
           ) >/tmp/init_logs/runtime_signing.log 2>&1 </dev/null &
           PID_RT=$!
 
@@ -1793,45 +1784,137 @@ jobs:
             echo "[OK] ${label} 完成"
           }
 
-          echo ">>> [3/5] 汇合后台并发拉取任务..."
+          echo ">>> [3/5] 汇合后台并发拉取任务并同步上游最新运行时驱动资源包..."
           wait_worker "$PID_SRC" "PonWRT-TYFZA1 源码拉取" "/tmp/init_logs/clone_tyfza1.log" 600
-          wait_worker "$PID_RT" "TYFZA1 运行时资源与 FIT 签名密钥" "/tmp/init_logs/runtime_signing.log" 360
+          wait_worker "$PID_RT" "FIT 签名密钥与证书" "/tmp/init_logs/runtime_signing.log" 360
+
+          # 自动从刚拉取的上游 build-release.yml 提取最新运行时驱动资源包 Tag 与文件名（确保上游升级驱动包时自动同步最新）
+          RESOLVED_RT_TAG="$RT_TAG"
+          RESOLVED_RT_ASSET="$RT_ASSET"
+          if [ -z "$RESOLVED_RT_TAG" ] || [ "${RESOLVED_RT_TAG,,}" = "auto" ]; then
+            CAND_RT_TAG=$(grep -oE 'gh[[:space:]]+release[[:space:]]+download[[:space:]]+[^[:space:]]+' tyfza1/.github/workflows/build-release.yml 2>/dev/null | awk '{gsub(/["\047]/, "", $4); print $4; exit}' || true)
+            if [[ "$CAND_RT_TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              RESOLVED_RT_TAG="$CAND_RT_TAG"
+            else
+              RESOLVED_RT_TAG="v0.1.0-alpha"
+            fi
+          fi
+          if [ -z "$RESOLVED_RT_ASSET" ] || [ "${RESOLVED_RT_ASSET,,}" = "auto" ]; then
+            CAND_RT_ASSET=$(grep -oE -- '--pattern[[:space:]]+[^[:space:]]+' tyfza1/.github/workflows/build-release.yml 2>/dev/null | awk '{gsub(/["\047]/, "", $2); print $2; exit}' || true)
+            if [[ "$CAND_RT_ASSET" =~ ^[A-Za-z0-9._-]+\.tar\.gz$ ]]; then
+              RESOLVED_RT_ASSET="$CAND_RT_ASSET"
+            else
+              RESOLVED_RT_ASSET="tyfza1-runtime-inputs-v1.tar.gz"
+            fi
+          fi
+          echo "[RT] 下载最新 TYFZA1 运行时资源包 (${RT_REPO} @ ${RESOLVED_RT_TAG} / ${RESOLVED_RT_ASSET})..."
+          mkdir -p "$GITHUB_WORKSPACE/tyfza1_runtime/runtime-inputs"
+          RT_DL_OK=0
+          for attempt in 1 2 3; do
+            if timeout 180 gh release download "$RESOLVED_RT_TAG" --repo "$RT_REPO" \
+              --pattern "$RESOLVED_RT_ASSET" --dir "$GITHUB_WORKSPACE/tyfza1_runtime" --clobber </dev/null && \
+               gzip -t "$GITHUB_WORKSPACE/tyfza1_runtime/${RESOLVED_RT_ASSET}" 2>/dev/null; then
+              RT_DL_OK=1
+              break
+            fi
+            echo "[RT] 资源包下载或校验失败 (第 ${attempt}/3 次)"
+            sleep $((attempt * 4))
+          done
+          if [ "$RT_DL_OK" -ne 1 ] && { [ "$RESOLVED_RT_TAG" != "v0.1.0-alpha" ] || [ "$RESOLVED_RT_ASSET" != "tyfza1-runtime-inputs-v1.tar.gz" ]; }; then
+            echo "::warning::[RT] 最新资源包 (${RESOLVED_RT_TAG}/${RESOLVED_RT_ASSET}) 拉取失败，自动回退经典版本 v0.1.0-alpha / tyfza1-runtime-inputs-v1.tar.gz..."
+            RESOLVED_RT_TAG="v0.1.0-alpha"
+            RESOLVED_RT_ASSET="tyfza1-runtime-inputs-v1.tar.gz"
+            for attempt in 1 2 3; do
+              if timeout 180 gh release download "$RESOLVED_RT_TAG" --repo "$RT_REPO" \
+                --pattern "$RESOLVED_RT_ASSET" --dir "$GITHUB_WORKSPACE/tyfza1_runtime" --clobber </dev/null && \
+                 gzip -t "$GITHUB_WORKSPACE/tyfza1_runtime/${RESOLVED_RT_ASSET}" 2>/dev/null; then
+                RT_DL_OK=1
+                break
+              fi
+              sleep $((attempt * 4))
+            done
+          fi
+          [ "$RT_DL_OK" -eq 1 ] || { echo "::error::TYFZA1 运行时资源包下载连续失败！"; exit 1; }
+          tar -xzf "$GITHUB_WORKSPACE/tyfza1_runtime/${RESOLVED_RT_ASSET}" -C "$GITHUB_WORKSPACE/tyfza1_runtime/runtime-inputs"
+          echo "[OK] TYFZA1 运行时资源包 (${RESOLVED_RT_TAG} / ${RESOLVED_RT_ASSET}) 就绪"
           [ -n "$PID_RTP" ] && wait_worker "$PID_RTP" "rtp2httpd 拉取" "/tmp/init_logs/rtp.log" 300
           [ -n "$PID_MIHOMO" ] && wait_worker "$PID_MIHOMO" "mihomo Alpha-Smart 核心下载" "/tmp/init_logs/mihomo.log" 300
           [ -n "$PID_EXTMOD" ] && wait_worker "$PID_EXTMOD" "扩展 Pro 插件拉取" "/tmp/init_logs/extmod.log" 300
 
-          echo ">>> [4/5] 安装 OMCI Rust 工具链并校验预置核心..."
-          # 准备 OMCI Rust 编译器（优先遵循上游 build-release.yml 锁定版本，默认 1.96.1；单轮 240s 硬超时）
+          echo ">>> [4/5] 安装最新稳定版 OMCI Rust 工具链、UPX 与预置核心校验..."
+          # 准备 OMCI Rust 编译器：默认拉取最新稳定版 (stable)，若异常则自动回退上游 build-release.yml 锁定版
+          UPSTREAM_RUST_PIN=$(grep -oE 'rustup[[:space:]]+toolchain[[:space:]]+install[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+' tyfza1/.github/workflows/build-release.yml 2>/dev/null | awk '{print $NF; exit}' || true)
+          UPSTREAM_RUST_PIN="${UPSTREAM_RUST_PIN:-1.96.1}"
           RESOLVED_RUST="$RUST_TOOLCHAIN_VER_VAL"
-          if [ -z "$RESOLVED_RUST" ] || [ "${RESOLVED_RUST,,}" = "auto" ]; then
-            RESOLVED_RUST=$(grep -oE 'rustup[[:space:]]+toolchain[[:space:]]+install[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+' tyfza1/.github/workflows/build-release.yml 2>/dev/null | awk '{print $NF; exit}' || true)
-            RESOLVED_RUST="${RESOLVED_RUST:-1.96.1}"
+          if [ -z "$RESOLVED_RUST" ] || [ "${RESOLVED_RUST,,}" = "stable" ]; then
+            RESOLVED_RUST="stable"
+          elif [ "${RESOLVED_RUST,,}" = "auto" ]; then
+            RESOLVED_RUST="$UPSTREAM_RUST_PIN"
           fi
-          echo "准备 OMCI Rust 编译器: toolchain=${RESOLVED_RUST} target=aarch64-unknown-linux-musl"
+          echo "准备 OMCI Rust 编译器: toolchain=${RESOLVED_RUST} (回退=${UPSTREAM_RUST_PIN}) target=aarch64-unknown-linux-musl"
+          RUST_OK=0
           for rtry in 1 2 3; do
             if timeout 240 rustup toolchain install "$RESOLVED_RUST" --profile minimal </dev/null && \
                timeout 180 rustup target add --toolchain "$RESOLVED_RUST" aarch64-unknown-linux-musl </dev/null; then
+              RUST_OK=1
               break
             fi
             echo "::warning::Rust ${RESOLVED_RUST} 工具链安装失败或超时 (第 ${rtry}/3 次)"
-            [ "$rtry" -eq 3 ] && { echo "::error::安装 Rust ${RESOLVED_RUST} 失败！"; exit 1; }
             sleep $((rtry * 5))
           done
+          if [ "$RUST_OK" -ne 1 ] && [ "$RESOLVED_RUST" != "$UPSTREAM_RUST_PIN" ]; then
+            echo "::warning::Rust ${RESOLVED_RUST} 不可用，自动回退安装上游锁定版 ${UPSTREAM_RUST_PIN}..."
+            RESOLVED_RUST="$UPSTREAM_RUST_PIN"
+            for rtry in 1 2 3; do
+              if timeout 240 rustup toolchain install "$RESOLVED_RUST" --profile minimal </dev/null && \
+                 timeout 180 rustup target add --toolchain "$RESOLVED_RUST" aarch64-unknown-linux-musl </dev/null; then
+                RUST_OK=1
+                break
+              fi
+              sleep $((rtry * 5))
+            done
+          fi
+          [ "$RUST_OK" -eq 1 ] || { echo "::error::安装 Rust ${RESOLVED_RUST} 连续失败！"; exit 1; }
           TYFZA1_CARGO_PATH=$(rustup which --toolchain "$RESOLVED_RUST" cargo)
-          echo "[OK] TYFZA1_CARGO=${TYFZA1_CARGO_PATH}"
+          RESOLVED_RUST_ACTUAL=$(rustup run "$RESOLVED_RUST" rustc --version | awk '{print $2}')
+          echo "[OK] TYFZA1_CARGO=${TYFZA1_CARGO_PATH} (rustc ${RESOLVED_RUST_ACTUAL})"
+
+          # 获取 GitHub 最新稳定版 UPX（优先于 Ubuntu 源内旧版，下载失败时自动无缝回退系统 upx-ucl）
+          UPX_BIN_PATH=$(command -v upx || true)
+          if [ "${UPX_COMPRESS_VAL:-Y}" = "Y" ]; then
+            UPX_LATEST_URL=$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 30 \
+              -H "Accept: application/vnd.github+json" -H "Authorization: Bearer ${GH_TOKEN}" \
+              https://api.github.com/repos/upx/upx/releases/latest 2>/dev/null \
+              | jq -r '.assets[]? | select(.name | test("^upx-[0-9.]+-amd64_linux\\.tar\\.xz$")) | .browser_download_url' \
+              | awk 'NR==1' || true)
+            if [ -n "$UPX_LATEST_URL" ] && [ "$UPX_LATEST_URL" != "null" ]; then
+              rm -rf /tmp/upx_latest /tmp/upx_latest.tar.xz
+              mkdir -p /tmp/upx_latest
+              if curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 60 -o /tmp/upx_latest.tar.xz "$UPX_LATEST_URL" && \
+                 tar -Jxf /tmp/upx_latest.tar.xz -C /tmp/upx_latest; then
+                CAND_UPX=$(find /tmp/upx_latest -maxdepth 2 -type f -name upx -executable 2>/dev/null | awk 'NR==1' || true)
+                if [ -n "$CAND_UPX" ] && "$CAND_UPX" --version >/dev/null 2>&1; then
+                  UPX_BIN_PATH="$CAND_UPX"
+                  echo "[OK] 已获取 GitHub 最新稳定版 UPX: $("$UPX_BIN_PATH" --version | head -n 1)"
+                fi
+              fi
+              rm -f /tmp/upx_latest.tar.xz
+            fi
+          fi
+          echo "UPX_BIN_PATH=${UPX_BIN_PATH:-upx}" >> "$GITHUB_ENV"
 
           # 按开关对 mihomo 副本执行 UPX --best --lzma 极致压缩（较 -9 多省 ~3.5~4.5 MiB，自动校验并支持回退）
           if [ "$NEED_NIKKI" = "true" ] && [ "${MIHOMO_MODE_VAL:-embed}" = "embed" ]; then
             if [ "${UPX_COMPRESS_VAL:-Y}" = "Y" ]; then
               echo "执行 mihomo (arm64) 副本 UPX --best --lzma 极致压缩与校验..."
               cp -f /tmp/mihomo-smart /tmp/mihomo-smart.upx
-              if timeout 180 upx --best --lzma /tmp/mihomo-smart.upx && upx -t /tmp/mihomo-smart.upx; then
+              if timeout 180 "${UPX_BIN_PATH:-upx}" --best --lzma /tmp/mihomo-smart.upx && "${UPX_BIN_PATH:-upx}" -t /tmp/mihomo-smart.upx; then
                 mv -f /tmp/mihomo-smart.upx /tmp/mihomo-smart
                 echo "[OK] mihomo UPX --best --lzma 极致压缩与完整性校验通过"
               else
                 rm -f /tmp/mihomo-smart.upx
                 cp -f /tmp/mihomo-smart /tmp/mihomo-smart.upx
-                if timeout 120 upx -9 /tmp/mihomo-smart.upx && upx -t /tmp/mihomo-smart.upx; then
+                if timeout 120 "${UPX_BIN_PATH:-upx}" -9 /tmp/mihomo-smart.upx && "${UPX_BIN_PATH:-upx}" -t /tmp/mihomo-smart.upx; then
                   mv -f /tmp/mihomo-smart.upx /tmp/mihomo-smart
                   echo "[OK] mihomo 回退 UPX -9 压缩与校验通过"
                 else
@@ -1855,7 +1938,7 @@ jobs:
           fi
           {
             echo "TYFZA1_CARGO=${TYFZA1_CARGO_PATH}"
-            echo "RUST_TOOLCHAIN_RESOLVED=${RESOLVED_RUST}"
+            echo "RUST_TOOLCHAIN_RESOLVED=${RESOLVED_RUST_ACTUAL:-${RESOLVED_RUST}}"
             echo "TYFZA1_RUNTIME_INPUTS=${GITHUB_WORKSPACE}/tyfza1_runtime/runtime-inputs"
             echo "TYFZA1_SIGNING_KEYS=${GITHUB_WORKSPACE}/tyfza1_runtime/signing"
             echo "UPSTREAM_COMMIT_TIME=${UPSTREAM_COMMIT_TIME}"
@@ -1863,7 +1946,23 @@ jobs:
             echo "UPSTREAM_DATE=${UPSTREAM_DATE}"
           } >> "$GITHUB_ENV"
 
-          echo ">>> [5/5] 初始化完成！磁盘与内存状态："
+          echo ">>> [5/5] 编译前环境与工具链版本校验 (Pre-Build Environment & Version Audit)："
+          for req_bin in gcc g++ make git curl jq python3 dtc mkimage openssl rustup upx ccache gh tar gzip; do
+            command -v "$req_bin" >/dev/null 2>&1 || { echo "::error::缺少必需构建工具: ${req_bin}！"; exit 1; }
+          done
+          [ -x /usr/lib/llvm-18/bin/clang ] || command -v clang-18 >/dev/null 2>&1 || { echo "::error::缺少必需工具: clang-18！"; exit 1; }
+          {
+            echo "OS/Kernel : $(lsb_release -ds 2>/dev/null || uname -o) / $(uname -r)"
+            echo "GCC       : $(gcc --version | head -n 1)"
+            echo "Clang-18  : $(/usr/lib/llvm-18/bin/clang --version 2>/dev/null | head -n 1 || clang-18 --version | head -n 1)"
+            echo "Make/Git  : $(make --version | head -n 1) | $(git --version)"
+            echo "Python3   : $(python3 --version) | jq $(jq --version) | curl $(curl --version | head -n 1 | awk '{print $2}')"
+            echo "Rust/Cargo: $(rustup run "$RESOLVED_RUST" rustc --version) | $("$TYFZA1_CARGO_PATH" --version)"
+            echo "DTC/U-Boot: $(dtc --version | head -n 1) | $(mkimage -V 2>&1 | head -n 1)"
+            echo "UPX/ccache: $("${UPX_BIN_PATH:-upx}" --version | head -n 1) | $(ccache --version | head -n 1)"
+            echo "OpenSSL/gh: $(openssl version) | $(gh --version | head -n 1)"
+          } | tee /tmp/init_logs/env_versions.log
+          echo "初始化完成！磁盘与内存状态："
           free -h
           df -hT /
 
@@ -1919,7 +2018,15 @@ jobs:
             done
             if [ -f scripts/build_pe_radio_wd.sh ]; then
               python3 -m venv artifacts/pe-test-env
-              timeout 180 artifacts/pe-test-env/bin/pip install -q unicorn==2.1.4 </dev/null
+              for pip_try in 1 2 3; do
+                if timeout 180 artifacts/pe-test-env/bin/pip install -q --upgrade --retries 5 --timeout 30 unicorn </dev/null || \
+                   timeout 180 artifacts/pe-test-env/bin/pip install -q --retries 5 --timeout 30 unicorn==2.1.4 </dev/null; then
+                  break
+                fi
+                echo "::warning::pip 安装最新稳定版 unicorn 失败或超时 (第 ${pip_try}/3 次)"
+                [ "$pip_try" -eq 3 ] && exit 1
+                sleep $((pip_try * 5))
+              done
               PE_RADIO_CFLAGS=-DPE_UPLINK timeout 180 sh scripts/build_pe_radio_wd.sh artifacts/pe-check </dev/null
               if [ -f port/overlay/target/linux/rtl9617c/files-6.18/drivers/net/wireless/realtek/rtl_ax_ap/pe-tx-code.h ]; then
                 cmp artifacts/pe-check/pe-tx-code.h port/overlay/target/linux/rtl9617c/files-6.18/drivers/net/wireless/realtek/rtl_ax_ap/pe-tx-code.h
@@ -1939,8 +2046,19 @@ jobs:
             fi
           fi
 
-          echo "===== 拉取并应用 PonWRT-TYFZA1 锁定底层源码与 RTL9617C Overlay ====="
-          timeout 1200 sh port/scripts/prepare.sh sources/openwrt </dev/null
+          echo "===== 拉取并应用 PonWRT-TYFZA1 锁定底层源码与 RTL9617C Overlay (含 3 轮指数退避重试) ====="
+          PREP_OK=0
+          for prep_try in 1 2 3; do
+            echo "  - prepare.sh 第 ${prep_try}/3 轮开始 ($(date +%H:%M:%S))..."
+            if timeout 1200 sh port/scripts/prepare.sh sources/openwrt </dev/null; then
+              PREP_OK=1
+              break
+            fi
+            echo "::warning::prepare.sh 拉取底层源码失败或超时 (第 ${prep_try}/3 次)，清理残档后等待 $((prep_try * 10)) 秒重试..."
+            rm -rf sources/openwrt
+            sleep $((prep_try * 10))
+          done
+          [ "$PREP_OK" -eq 1 ] || { echo "::error::port/scripts/prepare.sh 连续 3 次失败！"; exit 1; }
 
           if [ "${RUN_CHECKS_VAL:-Y}" = "Y" ]; then
             run_py_check scripts/test_sysupgrade_board.py
@@ -2065,23 +2183,32 @@ jobs:
                 YQ_VER="4.45.4"
               fi
 
-              echo "下载 yq (${YQ_VER} / ${YQ_ARCH}): ${YQ_URL}"
-              curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 120 --speed-limit 1024 --speed-time 30 \
-                -o "${NIKKI_DST}/yq/files/yq" "$YQ_URL"
-              [ -s "${NIKKI_DST}/yq/files/yq" ] && file "${NIKKI_DST}/yq/files/yq" | grep -qiE "ELF.*(aarch64|arm64)" \
-                || { echo "::error::下载的 yq (${YQ_ARCH}) 二进制 ELF 校验失败！"; exit 1; }
+              echo "下载最新稳定版 yq (${YQ_VER} / ${YQ_ARCH}): ${YQ_URL}"
+              YQ_CLASSIC_VER="4.45.4"
+              YQ_CLASSIC_URL="https://github.com/mikefarah/yq/releases/download/v${YQ_CLASSIC_VER}/yq_linux_${YQ_ARCH}"
+              if ! (curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 120 --speed-limit 1024 --speed-time 30 \
+                      -o "${NIKKI_DST}/yq/files/yq" "$YQ_URL" && \
+                    [ -s "${NIKKI_DST}/yq/files/yq" ] && file "${NIKKI_DST}/yq/files/yq" | grep -qiE "ELF.*(aarch64|arm64)"); then
+                echo "::warning::最新稳定版 yq (${YQ_VER}) 下载或 ELF 校验失败，自动回退经典稳定版 v${YQ_CLASSIC_VER}..."
+                rm -f "${NIKKI_DST}/yq/files/yq"
+                YQ_VER="$YQ_CLASSIC_VER"
+                curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 120 --speed-limit 1024 --speed-time 30 \
+                  -o "${NIKKI_DST}/yq/files/yq" "$YQ_CLASSIC_URL"
+                [ -s "${NIKKI_DST}/yq/files/yq" ] && file "${NIKKI_DST}/yq/files/yq" | grep -qiE "ELF.*(aarch64|arm64)" \
+                  || { echo "::error::经典稳定版 yq (v${YQ_CLASSIC_VER} / ${YQ_ARCH}) 下载或 ELF 校验均失败！"; exit 1; }
+              fi
               chmod 0755 "${NIKKI_DST}/yq/files/yq"
               if [ "${UPX_COMPRESS_VAL:-Y}" = "Y" ]; then
                 echo "执行 yq (arm64) 副本 UPX --best --lzma 极致压缩与完整性校验（防光猫闪存分区超限）..."
                 cp -f "${NIKKI_DST}/yq/files/yq" /tmp/yq.upx
-                if timeout 180 upx --best --lzma /tmp/yq.upx && upx -t /tmp/yq.upx; then
+                if timeout 180 "${UPX_BIN_PATH:-upx}" --best --lzma /tmp/yq.upx && "${UPX_BIN_PATH:-upx}" -t /tmp/yq.upx; then
                   mv -f /tmp/yq.upx "${NIKKI_DST}/yq/files/yq"
                   chmod 0755 "${NIKKI_DST}/yq/files/yq"
                   echo "[OK] yq UPX --best --lzma 极致压缩与校验通过"
                 else
                   rm -f /tmp/yq.upx
                   cp -f "${NIKKI_DST}/yq/files/yq" /tmp/yq.upx
-                  if timeout 120 upx -9 /tmp/yq.upx && upx -t /tmp/yq.upx; then
+                  if timeout 120 "${UPX_BIN_PATH:-upx}" -9 /tmp/yq.upx && "${UPX_BIN_PATH:-upx}" -t /tmp/yq.upx; then
                     mv -f /tmp/yq.upx "${NIKKI_DST}/yq/files/yq"
                     chmod 0755 "${NIKKI_DST}/yq/files/yq"
                     echo "[OK] yq 回退 UPX -9 压缩与校验通过"
@@ -2432,6 +2559,7 @@ jobs:
           chmod 0755 files/etc/uci-defaults/99-z-custom-preset
 
       - name: 6. 增量编译 TYFZA1 Std/Pro、官方后置校验与产物打包归档 (Build, Verify & Package)
+        timeout-minutes: 300
         working-directory: ./tyfza1
         run: |
           set -euo pipefail
@@ -2879,7 +3007,8 @@ jobs:
             run_logged_make "$BUILD_LOG" overwrite env TYFZA1_CONFIG="$EDITION_CFG_REL" sh port/scripts/build.sh sources/openwrt "$BUILD_JOBS" || MAKE_RC=$?
             if [ "$MAKE_RC" -ne 0 ]; then
               if [ "$CANCELLED" -eq 1 ] || [ "$MAKE_RC" -gt 128 ]; then exit "$MAKE_RC"; fi
-              echo "::warning::[${EDITION}] build.sh 多线程遇偶发中断 (exit ${MAKE_RC})，先降并发至 ${RETRY_JOBS} 快速重试..."
+              find "$OWRT_DIR/dl" -maxdepth 1 -type f -size -512c ! -name "*.hash" ! -name "*.asc" ! -name "*.sig" ! -name "*.dl" ! -name "*.lock" ! -name ".*" -delete 2>/dev/null || true
+              echo "::warning::[${EDITION}] build.sh 多线程遇偶发中断 (exit ${MAKE_RC})，已清理残缺下载包并降并发至 ${RETRY_JOBS} 快速重试..."
               MAKE_RC=0
               run_logged_make "$BUILD_LOG" append env TYFZA1_CONFIG="$EDITION_CFG_REL" sh port/scripts/build.sh sources/openwrt "$RETRY_JOBS" || MAKE_RC=$?
               if [ "$MAKE_RC" -ne 0 ]; then
@@ -2968,7 +3097,15 @@ jobs:
             REL_STAGE="$TYFZA1_ROOT/artifacts/release-${EDITION}"
             rm -rf "$REL_STAGE"
             mkdir -p "$REL_STAGE"
-            timeout 300 sh scripts/package_release.sh sources/openwrt "$REL_STAGE" </dev/null
+            for pkg_try in 1 2; do
+              if timeout 300 sh scripts/package_release.sh sources/openwrt "$REL_STAGE" </dev/null; then
+                break
+              fi
+              echo "::warning::[${EDITION}] package_release.sh 异常 (第 ${pkg_try}/2 次)"
+              [ "$pkg_try" -eq 2 ] && exit 1
+              rm -rf "$REL_STAGE" && mkdir -p "$REL_STAGE"
+              sleep 5
+            done
 
             echo "===== [${EDITION}] package_release.sh 原始产出清单 ====="
             ls -lh "$REL_STAGE"
@@ -3013,6 +3150,7 @@ jobs:
 
             if [ "${IMG_FMT_MODE:-all}" != "sysupgrade" ] && [ -s "$REL_STAGE/tyfza1-telnet-install.tar.gz" ]; then
               TELNET_NAME="${PREFIX}-telnet-install.tar.gz"
+              gzip -t "$REL_STAGE/tyfza1-telnet-install.tar.gz" || { echo "::error::[${EDITION}] tyfza1-telnet-install.tar.gz 压缩包完整性校验失败！"; exit 1; }
               cp -f "$REL_STAGE/tyfza1-telnet-install.tar.gz" "$OUT_DIR/$TELNET_NAME"
               COLLECTED_FILES+=("$TELNET_NAME")
               FOUND_ARTIFACTS_ALL+=("TELNET-INSTALL.TAR.GZ")
@@ -3023,6 +3161,7 @@ jobs:
 
             if [ "${IMG_FMT_MODE:-all}" = "all" ] && [ "${INCLUDE_APK_VAL:-Y}" = "Y" ] && [ -s "$REL_STAGE/tyfza1-apk.tar.gz" ]; then
               APK_NAME="${PREFIX}-apk.tar.gz"
+              gzip -t "$REL_STAGE/tyfza1-apk.tar.gz" || { echo "::error::[${EDITION}] tyfza1-apk.tar.gz 压缩包完整性校验失败！"; exit 1; }
               cp -f "$REL_STAGE/tyfza1-apk.tar.gz" "$OUT_DIR/$APK_NAME"
               COLLECTED_FILES+=("$APK_NAME")
               FOUND_ARTIFACTS_ALL+=("APK.TAR.GZ")
@@ -3207,6 +3346,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 7. 上传已校验固件产物 (Upload Firmware Artifacts · 单目录扁平结构)
+        timeout-minutes: 15
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: tyfza1-firmwares-${{ needs.prepare.outputs.tyfza1_short }}-${{ github.run_id }}
@@ -3216,6 +3356,7 @@ jobs:
 
       - name: 8. 上传编译日志与诊断配置 (Upload Build & Diagnostic Logs)
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: tyfza1-build-logs-${{ needs.prepare.outputs.tyfza1_short }}-${{ github.run_id }}
@@ -3242,6 +3383,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: 下载编译成果 (Download Firmware Artifacts)
+        timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tyfza1-firmwares-${{ needs.prepare.outputs.tyfza1_short }}-${{ github.run_id }}
@@ -3498,6 +3640,7 @@ jobs:
           PYEOF
 
       - name: 发布至 GitHub Releases (Create Unified Release)
+        timeout-minutes: 5
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
         with:
           tag_name: ${{ steps.prep_release.outputs.release_tag }}

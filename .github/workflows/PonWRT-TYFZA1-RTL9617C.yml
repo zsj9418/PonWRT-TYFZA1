@@ -76,6 +76,7 @@ env:
     luci-app-ttyd|TTYD Web 网页终端机
     luci-i18n-ttyd-zh-cn|TTYD 简中语言包
     openssh-sftp-server|OpenSSH SFTP 文件传输服务
+    coreutils-stty|GNU Coreutils stty 终端/串口行设置工具（全版本内置，自动去重并规避 BusyBox stty 冲突）
     # luci-app-ddns|动态域名 DDNS LuCI 界面（可按需取消注释启用）
     # ddns-scripts|动态域名 DDNS 脚本（可按需取消注释启用）
     # --- 网络加速与代理底层内核模块 ---
@@ -2693,6 +2694,8 @@ jobs:
           ext_pro_mods = json.load(open("/tmp/mod_plan/extra_pro_modules.json", encoding="utf-8"))
 
           cfg_text = open(out_cfg, encoding="utf-8").read()
+          base_has_stty_y = bool(re.search(r'^CONFIG_PACKAGE_coreutils-stty=y$', cfg_text, flags=re.M))
+          base_has_stty_m = bool(re.search(r'^CONFIG_PACKAGE_coreutils-stty=m$', cfg_text, flags=re.M))
           def drop_pkg(txt: str, p: str) -> str:
               txt = re.sub(rf'^CONFIG_PACKAGE_{re.escape(p)}=[ym]\n?', '', txt, flags=re.M)
               txt = re.sub(rf'^#\s*CONFIG_PACKAGE_{re.escape(p)}\s+is not set\n?', '', txt, flags=re.M)
@@ -2775,6 +2778,32 @@ jobs:
           if "dnsmasq-full" in active_pos:
               cfg_text = drop_pkg(cfg_text, "dnsmasq")
               lines.append("# CONFIG_PACKAGE_dnsmasq is not set")
+
+          # 全版本（Std 与 Pro，含 STD_PLUGINS_ENABLED=N 场景）强制内置 coreutils-stty（支持 -coreutils-stty 显式排除）
+          # 自动去重（处理上游基础配置或模块清单已含此包的情况）并规避 BusyBox custom stty 文件冲突
+          stty_excluded = (
+              "coreutils-stty" in active_neg
+              or any(m.get("neg") and m.get("pkg") == "coreutils-stty" for m in std_mods)
+          )
+          if not stty_excluded:
+              for _stty_pkg in ("coreutils", "coreutils-stty"):
+                  cfg_text = drop_pkg(cfg_text, _stty_pkg)
+                  lines = [ln for ln in lines if ln not in (
+                      f"CONFIG_PACKAGE_{_stty_pkg}=y",
+                      f"CONFIG_PACKAGE_{_stty_pkg}=m",
+                      f"# CONFIG_PACKAGE_{_stty_pkg} is not set",
+                  )]
+                  lines.append(f"CONFIG_PACKAGE_{_stty_pkg}=y")
+                  active_pos.add(_stty_pkg)
+              if base_has_stty_y:
+                  print(f"  [全版本内置][{edition}] 检测到固件基础配置已含 coreutils-stty=y，已自动去重保留单条配置")
+              elif base_has_stty_m:
+                  print(f"  [全版本内置][{edition}] 检测到固件基础配置含 coreutils-stty=m，已自动升级为 =y 并去重")
+              else:
+                  print(f"  [全版本内置][{edition}] 已写入 coreutils / coreutils-stty=y")
+              if re.search(r'^CONFIG_BUSYBOX_CUSTOM=y$', cfg_text, flags=re.M) and re.search(r'^CONFIG_BUSYBOX_CONFIG_STTY=y$', cfg_text, flags=re.M):
+                  cfg_text = re.sub(r'^CONFIG_BUSYBOX_CONFIG_STTY=y$', '# CONFIG_BUSYBOX_CONFIG_STTY is not set', cfg_text, flags=re.M)
+                  print(f"  [冲突规避][{edition}] 检测到 CONFIG_BUSYBOX_CUSTOM=y 下启用了 BusyBox stty，已自动禁用 CONFIG_BUSYBOX_CONFIG_STTY 防止 /bin/stty 冲突")
 
           # 自动扫描已落盘本地 package/* 的 DEPENDS:=，把上游 packages/luci feed 依赖显式写入配置，
           # 确保 build.sh 选择性 feeds install 不会漏装本地插件的外部库依赖
@@ -2892,6 +2921,18 @@ jobs:
           if missing_pro:
               print(f"::warning::[{edition}] 未以 =y 写入的 Pro 模块: {missing_pro}")
               hint_pkg_deps(missing_pro)
+          stty_excluded = (
+              any(m.get("neg") and m.get("pkg") == "coreutils-stty" for m in std_mods)
+              or (edition == "Pro" and en_pro == "Y" and any(m.get("neg") and m.get("pkg") == "coreutils-stty" for m in pro_mods))
+          )
+          if not stty_excluded:
+              if "coreutils-stty" not in builtin_pkgs:
+                  hint_pkg_deps(["coreutils-stty", "coreutils"])
+                  print(f"::error::[{edition}] 全版本必选插件 coreutils-stty 未能成功写入最终 .config（如需排除请在模块清单加入 -coreutils-stty）！", file=sys.stderr)
+                  sys.exit(1)
+              else:
+                  print(f"[OK][{edition}][全版本内置校验] 已确认 CONFIG_PACKAGE_coreutils-stty=y 生效")
+
           if missing_ext_pro:
               print(f"::error::[{edition}] 扩展 Pro 模块未能成功写入配置: {missing_ext_pro}", file=sys.stderr)
               sys.exit(1)
@@ -3068,6 +3109,18 @@ jobs:
                     || { echo "::error::[${EDITION}] Rootfs (${ROOT_DIR_BUILT}) 缺失 /usr/bin/yq 可执行文件！"; exit 1; }
                 fi
                 echo "[OK][${EDITION}] Rootfs 后置校验通过 (mihomo=${EXPECT_MIHOMO_BIN}, yq=$([ "${EXCLUDE_YQ:-false}" = "true" ] && echo skipped || echo ok), dir=${ROOT_DIR_BUILT})"
+              fi
+            fi
+
+            # 全版本（Std & Pro）coreutils-stty Rootfs 实装确认
+            if grep -qE '^CONFIG_PACKAGE_coreutils-stty=y$' "$OWRT_DIR/.config"; then
+              ROOT_DIR_STTY=$(find "$OWRT_DIR/build_dir" -maxdepth 2 -type d -name 'root-*' 2>/dev/null | awk 'NR==1' || true)
+              if [ -n "$ROOT_DIR_STTY" ]; then
+                if [ -e "$ROOT_DIR_STTY/usr/bin/gnu-stty" ] || [ -e "$ROOT_DIR_STTY/usr/bin/stty" ] || [ -e "$ROOT_DIR_STTY/bin/stty" ]; then
+                  echo "[OK][${EDITION}] Rootfs coreutils-stty 校验通过 (dir=${ROOT_DIR_STTY})"
+                else
+                  echo "::warning::[${EDITION}] .config 已启用 coreutils-stty=y，但 Rootfs (${ROOT_DIR_STTY}) 未检出 stty 可执行文件"
+                fi
               fi
             fi
 
