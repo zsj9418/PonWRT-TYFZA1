@@ -2877,6 +2877,30 @@ jobs:
               cp -rf "$_src" "package/$sub"
               [ -f "package/$sub/Makefile" ] && normalize_local_makefile "package/$sub/Makefile"
             done
+
+            # honk 的 Makefile 直接依赖 v2ray-geoip / v2ray-geosite。
+            # 不能只落盘 honk 与面板；缺少同包仓库中的 geodata 会在最终 apk 安装阶段才报 no such package。
+            rm -rf /tmp/kenzok8_honk_deps
+            for attempt in 1 2 3; do
+              if timeout 300 git "${GIT_NET_OPTS[@]}" clone --filter=blob:none --sparse --depth 1 --single-branch https://github.com/kenzok8/small-package.git /tmp/kenzok8_honk_deps </dev/null; then
+                break
+              fi
+              rm -rf /tmp/kenzok8_honk_deps
+              [ "$attempt" -eq 3 ] && { echo "::error::拉取 honk 依赖 geodata 仓库失败！"; exit 1; }
+              sleep $((attempt * 4))
+            done
+            if ! git -C /tmp/kenzok8_honk_deps sparse-checkout set v2ray-geodata 2>/dev/null; then
+              echo "::error::small-package 稀疏检出 v2ray-geodata 失败！"; exit 1
+            fi
+            if [ -d /tmp/kenzok8_honk_deps/v2ray-geodata ]; then
+              rm -rf package/v2ray-geodata
+              cp -rf /tmp/kenzok8_honk_deps/v2ray-geodata package/v2ray-geodata
+              [ -f package/v2ray-geodata/Makefile ] && normalize_local_makefile package/v2ray-geodata/Makefile
+              echo "[OK] 已准备并规范化 honk 地理数据依赖: v2ray-geoip / v2ray-geosite"
+            else
+              echo "::error::small-package 中未找到 v2ray-geodata 套件目录！"; exit 1
+            fi
+            rm -rf /tmp/kenzok8_honk_deps
             echo "[OK] 已准备并规范化 kenzok8/small 定制套件: honk"
           fi
 
@@ -2922,13 +2946,14 @@ jobs:
               [ "$attempt" -eq 3 ] && { echo "::error::拉取 kenzok8/small-package 仓库失败！"; exit 1; }
               sleep $((attempt * 4))
             done
-            # 仅检出 unishare / luci-app-unishare 两个子目录
-            if ! git -C /tmp/unishare_src sparse-checkout set unishare luci-app-unishare 2>/dev/null; then
+            # 仅检出 unishare / luci-app-unishare / webdav2 三个子目录。
+            # unishare 的 Makefile 在 DEPENDS 中硬依赖 webdav2，漏落盘会在 APK 安装阶段报 no such package。
+            if ! git -C /tmp/unishare_src sparse-checkout set unishare luci-app-unishare webdav2 2>/dev/null; then
               echo "[WARN] 稀疏检出失败，回退为完整检出"
               ( cd /tmp/unishare_src && git checkout -- . ) 2>/dev/null || true
             fi
             rm -rf /tmp/unishare_src/.git
-            for sub in unishare luci-app-unishare; do
+            for sub in unishare luci-app-unishare webdav2; do
               if [ -d "/tmp/unishare_src/$sub" ]; then
                 rm -rf "package/$sub"
                 cp -rf "/tmp/unishare_src/$sub" "package/$sub"
@@ -2937,7 +2962,7 @@ jobs:
                 echo "::error::kenzok8/small-package 中未找到套件目录: $sub（请确认该仓库确实包含此包）"; exit 1
               fi
             done
-            echo "[OK] 已准备并规范化 kenzok8/small-package 定制套件: unishare / luci-app-unishare"
+            echo "[OK] 已准备并规范化 kenzok8/small-package 定制套件: unishare / luci-app-unishare / webdav2"
           fi
 
           # 4) 准备 EXTRA_PRO_MODULES 中的第三方 Git 仓库插件（暂存至 /tmp/staged_pro_pkgs，Pro 编译前再落盘）
@@ -3696,6 +3721,20 @@ jobs:
                   if req_pkg not in active_neg:
                       cfg_text = drop_pkg(cfg_text, req_pkg)
                       lines.append(f"CONFIG_PACKAGE_{req_pkg}=y")
+
+          # 本地插件依赖审计：这些包可能来自 Feed，也可能来自本地 package 目录。
+          # 无论来源为何，若面板/核心被选中，就在 .config 中显式启用完整运行依赖，
+          # 避免仅在 apk rootfs 安装阶段才出现 “no such package”。
+          honk_selected = bool(active_pos & {"honk", "luci-app-honk"})
+          unishare_selected = bool(active_pos & {"unishare", "luci-app-unishare"})
+          for req_pkg in (
+              *(("curl", "v2ray-geoip", "v2ray-geosite", "ca-bundle") if honk_selected else ())
+              , *(("webdav2", "samba4-server") if unishare_selected else ())
+          ):
+              if req_pkg not in active_neg:
+                  cfg_text = drop_pkg(cfg_text, req_pkg)
+                  lines.append(f"CONFIG_PACKAGE_{req_pkg}=y")
+                  print(f"  [插件运行依赖] 已显式启用: CONFIG_PACKAGE_{req_pkg}=y")
 
           # 通用 APK 互斥套件自动消解（ip-full vs ip-tiny、dnsmasq-full vs dnsmasq）
           if "ip-full" in active_pos:
