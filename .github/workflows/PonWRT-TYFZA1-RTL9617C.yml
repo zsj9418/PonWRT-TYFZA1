@@ -1,163 +1,252 @@
-name: 编译 PonWRT-TYFZA1 光猫固件 (2.5G口 RTL9617C · 模块化参数版 · Std/Pro 双版本)
+name: PonWRT-TYFZA1 光猫统一编译 final (仅手动触发・仅 Std・maofan 主题・最新3版)
 
 # =============================================================================
-# 【最顶层模块化设置区】所有常用参数集中于此，简明直观、修改即全链路生效
-# （说明：定时自动编译读取下方 env；手动 Run workflow 菜单均为明确参数，默认与下方 env 保持一致，提交前可直接切换）
-# （底层驱动、RTL9617C 原生 PE/OMCI/FIT 签名与锁定源码完全沿用 LeoooChen/PonWRT-TYFZA1 build-release.yml 方案）
-# （v2 同步吸收 PonWrt1-v11 防卡死加固：步骤级超限、Git/Curl/APT 硬超时、防交互提示、后台心跳进度监控与进程树清理）
-# （v3 新增 yq 自动兜底：上游 Feeds 未收录 yq 时，自动拉取官方 mikefarah/yq arm64 静态二进制并封装为原生 package/yq 套件）
-# （v4 全面加固：相对路径 TYFZA1_CONFIG、保留上游 DEVEL/TOOLCHAINOPTS、rtp2httpd/luci 路径规范化、Step 5 安装顺序重排、yq 防 strip 双重白名单、defconfig 自动识别、编译后 Rootfs 审计与失败日志上传；修复 rstrip.sh 补丁触发 GitHub Actions 表达式校验冲突；v4.2 将顶层 TARGET_ARCH 更名为 DEVICE_ARCH 避免与 GNU Make 内建隐式规则变量冲突导致 scripts/config/conf 编译失败；v4.3 识别上游 build.sh 原生托管 luci-theme-argon 受管符号链接；v5 彻底适配 build.sh 生命周期：取消预 overlay 阶段 defconfig（杜绝 luci-app-tyfza1-pon 等 TYFZA1 原生套件被误删），将 Nikki/yq/rtp2httpd 转为原生本地 package 分阶段注入、显式写入 curl 等 feed 依赖并保持上游 feeds 树纯净；v5.1 补齐 python3-dev 依赖；v6 全面对齐 PonWrt-v13.yml 参数模块化结构（新增第四区格式/产物/元数据统一控制、手动 branch/format 菜单、二进制魔数校验与升级版发布说明），并专项加固 target/linux/install 编译链路（官方核心 APT 保留 recommends、三阶重试改用 OPENWRT_VERBOSE=s 穿透 build.sh 输出精确报错栈与自动错误摘要、yq 启用 UPX -9 安全压缩防光猫闪存超限；v6.1 全面审计修复：拆分固件与日志 Artifact 彻底解决多路径上传导致 release 找不到 build-meta-tyfza1.json 的致命隐患，三阶重试改用 MAKEFLAGS=V=s 并内置直连 make -j1 V=s 兜底，修复多行 DEPENDS 续行解析与 Argon 重复写入，取消修改 tracked base-files 保持上游源码树纯净；v6.2 专治 Pro 超出 TYFZA1 OEM 33,648,640B (32.09 MiB) Rootfs 上限：UPX 升级为 --best --lzma（比 -9 多省 ~5 MiB）、支持配置 SQUASHFS_BLOCK_SIZE=1024（再省 ~1.5~2.5 MiB）、新增 MIHOMO_EMBED_MODE 预置/外置切换、输出 Rootfs 剩余余量并修复摘要日志误匹配 unsigned 问题；v7 全面升级排程与发布页状态同步：支持自定义每日巡检时间 UPSTREAM_CHECK_TIME 与定时编译时间 SCHEDULE_TIME（默认分设于 GitHub Actions 错峰低谷 02:37 与 03:43 互不冲突），扩展 SCHEDULE_MODE 支持 daily（每日强制编译）、weekly:1,3,5 / weekly:mon,wed,fri（自定义星期几）与 monthly:1,15（自定义日期），并在发布页展示完整排程规则、每次执行时间/结果（无论是否触发编译均自动回写至最新 Release）及精确的下次执行时间；v7.1 深度排程审计加固：将默认错峰窗口修正为真正的 GitHub 全球低谷时段（巡检 06:23 / UTC 22:23，定时编译 09:37 / UTC 01:37，间隔 194 分钟杜绝排队互撞）；新增指数退避+随机抖动重试机制（PROBE_MAX_RETRIES=5、SCHEDULE_JITTER_SEC=15），补齐 Nikki/rtp2httpd/mihomo/Releases API 全链路重试与 403/429 Retry-After 退避；新增 GitHub cron 延迟容错（跨午夜按预定逻辑日期判定防漏编）、同日新提交不再被误去重、探测失败或 release 失败亦自动回写发布页且严格仅改描述不动固件）
+# 【final 统一模块化设置区】1~10 号区块严格按统一顺序排列，所有参数/插件/机型均适用同一规则
+# -----------------------------------------------------------------------------
+# 【统一有效 / 无效写法规范】（全区块通用，绝不误伤 nikki / nokia_* / youhua_* 等合法名称）
+#   ✅ 有效写法：直接列出，或在行首加 Y 后带 空格 / _ / - / |（支持插件编号如 01. / S01|）
+#      例：BUILD_TRIGGER_MODE: 'weekly_fri'
+#          Y   BUILD_TRIGGER_MODE: 'weekly_fri'
+#          Y|BUILD_TRIGGER_MODE: 'weekly_fri'
+#          Y-BUILD_TRIGGER_MODE: 'weekly_fri'
+#          Y_BUILD_TRIGGER_MODE: 'weekly_fri'
+#   ❌ 无效/忽略：未列出、行首 # 注释，或在行首加 N 后带 空格 / _ / - / |
+#      例：N   BUILD_TRIGGER_MODE: 'weekly_fri'
+#          N|BUILD_TRIGGER_MODE: 'weekly_fri'
+#          N-BUILD_TRIGGER_MODE: 'weekly_fri'
+#          N_BUILD_TRIGGER_MODE: 'weekly_fri'
+# -----------------------------------------------------------------------------
+# 【五工作流周五错峰时间表 (UTC+8 / UTC Cron)】
+#   1) ImmortalWrt-OS-v18.yml               : 03:17 (UTC 19:17 -> '17 19 * * *')
+#   2) PonWRT-TYFZA1-RTL9617C-final.yml     : 05:23 (UTC 21:23 -> '23 21 * * *')
+#   3) ImmortalWrt-CS-v18.yml               : 08:37 (UTC 00:37 -> '37 0 * * *')
+#   4) RTL9617C-OpenWrt-ImmortalWrt-v18.yml : 11:43 (UTC 03:43 -> '43 3 * * *')
+#   5) OpenONU-v18.yml                      : 14:29 (UTC 06:29 -> '29 6 * * *')
 # =============================================================================
 env:
   # ---------------------------------------------------------------------------
-  # 一、编译时间（每日巡检 + 编译检查定时 · 默认双时段错峰配置于 GitHub 全球最空闲窗口）
+  # 1. 自动编译时间设置（默认每周五 05:23 错峰编译；若为空或全部 N 无效则不自动编译，仅手动触发）
   # ---------------------------------------------------------------------------
-  UPSTREAM_CHECK: 'Y'            # 每日上游巡检开关：Y = 发现上游更新即自动编译 / N = 关闭巡检
-  UPSTREAM_CHECK_TIME: '06:23'   # 每日巡检时间（24小时制 HH:MM，按 TIMEZONE 解释；默认 06:23 = UTC 22:23，欧美非工作时段且避开整点/半点高峰）
-  TRACK_PLUGINS: 'N'             # 巡检范围：N = 仅追踪 PonWRT-TYFZA1 主线提交（不因 mihomo Alpha 频繁更新触发）/ Y = 同步追踪外部插件
-  SCHEDULE_MODE: 'monthly_1'     # 编译检查定时频率与规则（到达 SCHEDULE_TIME 执行，无论有无变化均将结果与下次时间写入发布页，不编译时不改动固件）：
-                                 #   daily                  = 每日强制编译
-                                 #   weekly_mon..weekly_sun = 每周指定单日（如 weekly_mon / weekly_fri / weekly_sun）
-                                 #   weekly:1,3,5           = 自定义每周多日（1=周一…7=周日，亦支持 weekly:mon,wed,fri）
-                                 #   monthly_1              = 每月 1 日（默认）
-                                 #   monthly_3              = 每月 3 次（1 日、11 日、21 日）
-                                 #   monthly:1,15           = 自定义每月指定日期（1~31 逗号分隔，建议 1~28 以覆盖所有月份）
-                                 #   off                    = 关闭定时编译
-  SCHEDULE_TIME: '09:37'         # 编译检查执行时间（24小时制 HH:MM，按 TIMEZONE 解释；默认 09:37 = UTC 01:37，与巡检错开 194 分钟防编译排队互撞，且避开 UTC 00:00 全球 cron 洪峰）
-  SKIP_SCHED_IF_BUILT_TODAY: 'Y' # 同日去重保护：Y = 若今日稍早已由巡检完成最新自动编译且上游无新提交，定时编译跳过重复空编 / N = 仍强制重编
-  SCHEDULE_JITTER_SEC: '15'      # 排程启动随机错峰延迟上限（秒，0~120，默认 15；仅对 schedule 自动任务生效，避免整分 API 并发尖峰；设 0 关闭）
-  PROBE_MAX_RETRIES: '5'         # 巡检/排程网络探测与发布页回写最大重试次数（1~10，默认 5；内置指数退避 5s->10s->20s->40s + 随机抖动与 429/403 Retry-After 等待）
-                                 # 【重要提示】GitHub Actions 的 on.schedule 仅支持静态 UTC cron：若修改上方两个时间，请同步更新下方 on.schedule 中的对应 UTC cron（日志也会自动换算并提示精确值）
+  CONFIG_1_TRIGGER: |
+    N|BUILD_TRIGGER_MODE: 'weekly_fri'   # 【总触发开关】已关闭自动排程（N| = 仅手动 workflow_dispatch 触发）
+    Y|SCHEDULE_TIME: '05:23'             # 定时编译执行时间（自动排程已关闭，此项当前不生效）
 
   # ---------------------------------------------------------------------------
-  # 二、上游源码仓库、分支与运行时资源（完整保留 PonWRT-TYFZA1 底层驱动与锁定源码）
+  # 2. 编译系统平台（一行一个值；两个都有则双编，空则全编；本仓库为 OpenWrt 底座，ImmortalWrt 自动忽略）
   # ---------------------------------------------------------------------------
-  TYFZA1_REPO: 'https://github.com/LeoooChen/PonWRT-TYFZA1.git'
-  TYFZA1_BRANCH: 'default'       # 上游分支或 Tag（default = 自动跟随上游仓库默认分支，如 main）
-  RUNTIME_INPUTS_REPO: 'LeoooChen/PonWRT-TYFZA1'
-  RUNTIME_INPUTS_TAG: 'auto'     # auto = 自动从上游最新 build-release.yml 提取（回退 v0.1.0-alpha）；亦可手动锁定指定 Tag
-  RUNTIME_INPUTS_ASSET: 'auto'   # auto = 自动从上游最新 build-release.yml 提取（回退 tyfza1-runtime-inputs-v1.tar.gz）
-  BASE_CONFIG_FILE: ''           # 可选：仓库内自定义基础 .config 路径；留空 '' 则自动解析 build.sh 默认配置
+  CONFIG_2_OS: |
+    Y|OpenWrt                            # PonWRT-TYFZA1 (OpenWrt 底座)
+    Y|ImmortalWrt                        # 本仓库不含 ImmortalWrt 源码，将自动静默忽略
 
   # ---------------------------------------------------------------------------
-  # 三、目标硬件规格（固定锁定 TYFZA1 2.5G 口版 RTL9617C 四核 Cortex-A55）
+  # 3. 编译规格（一行一个值；两个都有则双编，空则全编；若 Pro 插件列表为空则自动取消 Pro 版编译）
   # ---------------------------------------------------------------------------
-  DEVICE_PROFILE: 'tyfza1_rtl9617c'
-  DEVICE_NAME: 'TYFZA1 (2.5G 口版 · RTL9617C)'
-  DEVICE_SPEC: 'RTL9617C 四核 Cortex-A55 (arm64) · 2.5G LAN · 原生 PE/OMCI · FIT 签名'
-  DEVICE_ARCH: 'arm64'           # 处理器架构（RTL9617C 为 aarch64/arm64，对应 mihomo arm64 与 Rust aarch64-unknown-linux-musl）
+  CONFIG_3_EDITION: |
+    Y|Std                                # 标准基础版（含 TYFZA1 原生 PON/PE/OMCI、代理必备内核、硬盘休眠与 USB 存储驱动、maofan 主题、TTYD、SFTP）
+    N|Pro                                # 【已移除】本仓库仅编译 Std 标准版，不再编译 Pro
 
   # ---------------------------------------------------------------------------
-  # 四、编译格式、规格与产物控制（参照 PonWrt-v13.yml 模块化改造）
+  # 4. Std / Pro 插件设置（一行一个值；支持插件名、编号如 01. pkg、Y/N 前缀、| 说明）
+  #    - 标签图例：【必编预置】=强依赖内核/特殊链路必须编译内置；【可后装】=用户态可后期在线装卸；
+  #                【关键插件/模块】=会自动拉起关联组件（排在前面）；【关联包】=可被上方关键包拉起或配套语言包（紧随其后）；
+  #                【跨区复用】=已在其他区块存在并用 # 注释保留占位，停用对应区块时可取消 # 单独开启
+  #    - 光猫 4G/5G 驱动默认 N| 停用以防超 32.09 MiB OEM 分区上限，需要时改为 Y| 即可
   # ---------------------------------------------------------------------------
-  BUILD_FORMAT: 'all'            # 产物格式筛选：
-                                 #   all               = 完整归档 sysupgrade.bin + telnet-install.tar.gz + apk.tar.gz（默认，最全面）
-                                 #   sysupgrade+telnet = 仅归档 sysupgrade.bin 与 telnet-install.tar.gz 两大刷机包（不含离线 apk 仓库）
-                                 #   sysupgrade        = 仅归档已 FIT 签名的 sysupgrade.bin 升级镜像（适合已刷机用户日常增量更新）
-  BUILD_EDITION: 'Std+Pro'       # 固件规格：Std+Pro（增量双版本，默认）/ Std（仅标准版）/ Pro（仅专业版）
-  INCLUDE_APK_TARBALL: 'Y'       # 是否附带 tyfza1-apk.tar.gz 离线软件仓库（仅在 BUILD_FORMAT=all 时生效；Y = 包含 / N = 跳过）
-  INCLUDE_SOURCE_ARCHIVE: 'Y'    # 是否附带 PonWRT-TYFZA1-source.tar.gz 与 COPYING（GPL 合规，对应 build-release.yml）
-  INCLUDE_METADATA: 'Y'          # 是否于 Release 附带 *.config 与 profiles-*.json 构建元数据（Y = 附带，默认；N = 仅发布纯净固件与 SHA256SUMS.txt）
+  CONFIG_4_STD_MODULES: |
+    # --- [1] 代理功能与网络加速必要内核模块（内核模块强校验 vermagic，必须编译预置；系统已内置时自动去重） ---
+    Y|kmod-nft-tproxy|【必编预置】【关键模块】nftables TPROXY 透明代理核心（fw4 TCP/UDP 透明代理必备；自动拉起 kmod-nf-tproxy 等底层模块）
+    Y|kmod-nft-socket|【必编预置】【关键模块】nftables Socket 透明匹配模块（fw4 透明代理防环路必备；自动拉起 kmod-nf-socket）
+    Y|kmod-tun|【必编预置】【关键模块】TUN/TAP 虚拟网卡驱动（Nikki TUN / Tailscale / OpenVPN 必备；自动拉起底层字符设备支持）
+    Y|kmod-tcp-bbr|【必编预置】【关键模块】TCP BBR 拥塞控制内核模块（弱网/跨境提速核心，配套 LuCI「网络→拥塞控制」切换 BBR/CUBIC；系统已内置时自动去重）
+    Y|kmod-inet-diag|【必编预置】【关联包】TCP/UDP Socket 诊断内核模块（Nikki/Mihomo 进程识别与连接追踪必备；与代理透明模块配套）
+    Y|kmod-netlink-diag|【必编预置】【关联包】Netlink 套接字诊断内核模块（ss 与代理连接追踪必备；与上方 kmod-inet-diag 配套）
+    # --- [2] USB 总线、硬盘休眠与挂载存储管理（默认 Y| 预装；内核驱动必编预置，用户态工具可按需后装精简） ---
+    # · 2A) USB 总线与大容量存储内核驱动（强校验内核 vermagic，必须编译预置）
+    Y|kmod-usb3|【必编预置】【关键模块】USB 3.0 / xHCI 高速主机控制器驱动（向下兼容 USB 2.0；自动拉起 kmod-usb-xhci-hcd 与 kmod-usb-core）
+    Y|kmod-usb-core|【必编预置】【关联包】Linux USB 核心子系统驱动（可被上方 kmod-usb3 自动拉起，并拉起 kmod-usb-common；显式保留以防停用 kmod-usb3 时缺失）
+    Y|kmod-usb-storage-uas|【必编预置】【关键模块】UASP 高速传输协议驱动（显著提升外接 SSD/硬盘吞吐并降低 CPU 占用；自动拉起 kmod-usb-storage 与 kmod-scsi-core）
+    Y|kmod-usb-storage-extras|【必编预置】【关键模块】扩展 USB 存储与多合一读卡器/特殊主控硬盘盒兼容驱动（自动拉起 kmod-usb-storage）
+    Y|kmod-usb-storage|【必编预置】【关联包】标准 USB 大容量存储基础驱动（可被上方 kmod-usb-storage-uas 与 -extras 自动拉起，显式保留便于单独启用）
+    # · 2B) 外接存储文件系统与字符集内核驱动（强校验内核 vermagic，必须编译预置）
+    Y|kmod-fs-ext4|【必编预置】【关键模块】Linux Ext4 日志文件系统驱动（外接盘长期挂机 / Extroot 首选；自动拉起 kmod-lib-crc16 等校验模块）
+    Y|kmod-fs-ntfs3|【必编预置】【关键模块】Linux 内核原生 Paragon NTFS3 读写驱动（高性能低占用，替代 ntfs-3g；自动拉起 kmod-nls-base）
+    Y|kmod-fs-exfat|【必编预置】【关键模块】Linux 内核原生 exFAT 文件系统驱动（跨平台大文件存储支持；自动拉起 kmod-nls-base）
+    Y|kmod-fs-vfat|【必编预置】【关键模块】FAT16 / FAT32 文件系统驱动（兼容传统 U 盘及引导分区；自动拉起 kmod-nls-base）
+    Y|kmod-nls-utf8|【必编预置】【关联包】UTF-8 字符集支持（防止外接盘中文目录与文件名乱码；配套上方文件系统驱动，自动拉起 kmod-nls-base）
+    Y|kmod-nls-cp437|【必编预置】【关联包】DOS / FAT 英文默认代码页（配套上方 kmod-fs-vfat，挂载 FAT 分区必备）
+    Y|kmod-nls-iso8859-1|【必编预置】【关联包】西欧 Latin-1 字符集代码页（配套上方 kmod-fs-vfat，挂载 VFAT 分区必备）
+    Y|kmod-nls-base|【必编预置】【关联包】内核原生语言字符集基础框架（可被上方 kmod-fs-* 与 kmod-nls-* 自动拉起，显式保留便于核对）
+    # · 2C) 硬盘休眠、挂载管理与磁盘工具（用户态套件，除 Extroot 扩容需预置外均可后期在线安装）
+    Y|luci-app-hd-idle|【可后装】【关键插件】硬盘休眠 LuCI 网页配置界面（服务 -> 硬盘休眠；自动拉起 hd-idle 守护进程）
+    Y|hd-idle|【可后装】【关联包】硬盘空闲自动休眠守护进程（可被上方 luci-app-hd-idle 自动拉起；仅需命令行休眠时可单独启用）
+    Y|luci-i18n-hd-idle-zh-cn|【可后装】【关联包】硬盘休眠简体中文语言包（配套上方 luci-app-hd-idle，不会自动拉起，需显式启用）
+    Y|block-mount|【推荐预置/Extroot必编】【关键插件】OpenWrt 块设备自动挂载框架（fstab 与 LuCI 挂载点管理核心，自动拉起 ubox；不做 Extroot 也可后装）
+    Y|e2fsprogs|【可后装】【关键工具】Ext2/Ext3/Ext4 分区格式化与修复工具集（mkfs.ext4 / e2fsck；自动拉起 libext2fs，系统已内置时自动去重）
+    Y|usbutils|【可后装】【关键工具】USB 设备排查工具 lsusb（自动拉起 usbids 硬件库；外接硬盘盒与 4G/5G 模组排查 VID/PID 共用）
+    Y|libudev-zero|【可后装】【关联包】轻量级 udev 兼容库（满足上方 usbutils 的 libudev 虚拟依赖，防 defconfig 静默丢弃 lsusb；系统已有 eudev 时自动互斥防冲突）
+    Y|mount-utils|【可后装】【独立工具】完整版 GNU mount/umount/findmnt 挂载工具（补齐 BusyBox 高级挂载参数）
+    Y|blkid|【可后装】【独立工具】块设备 UUID 与文件系统类型查询工具（持久化挂载配置必备）
+    Y|lsblk|【可后装】【独立工具】树状磁盘与分区容量/挂载状态排查工具
+    Y|attr|【可后装】【独立工具】文件扩展属性工具（getfattr / setfattr，兼容 Linux 权限元数据）
+    # --- [3] 4G / 5G USB 通讯模块与拨号套件（光猫默认 N| 停用以防闪存超限；需要时改为 Y| 即可启用） ---
+    # · 3A) 跨功能复用模块（以下包已在其他区块存在并默认启用，用 # 注释保留占位防遗漏；若停用对应区块可取消行首 # 开启）
+    # N|kmod-usb3|【必编预置】【跨区复用】USB 3.0 / xHCI 高速主机控制器驱动（已在上方 [2] USB 管理中存在相同插件模块，若停用 [2] 中对应项请取消本行注释）
+    # N|kmod-usb-core|【必编预置】【跨区复用】Linux USB 核心子系统驱动（已在上方 [2] USB 管理中存在相同插件模块，若停用 [2] 中对应项请取消本行注释）
+    # N|usbutils|【可后装】【跨区复用】USB 设备排查工具 lsusb（已在上方 [2] USB 管理中存在相同插件模块，若停用 [2] 中对应项请取消本行注释）
+    # N|libudev-zero|【可后装】【跨区复用】轻量级 udev 兼容库（已在上方 [2] USB 管理中存在相同插件模块，若停用 [2] 中对应项请取消本行注释）
+    # N|coreutils-stty|【可后装】【跨区复用】GNU stty 串口参数控制工具（已在下方 [4] 功能增强中存在相同插件模块，若停用 [4] 中对应项请取消本行注释）
+    # · 3B) 4G / 5G 拨号协议界面与 USB 网卡驱动（关键插件/模块排前，可被自动拉起的关联包紧随其后）
+    N|luci-proto-qmi|【可后装】【关键插件】LuCI QMI 4G/5G 拨号协议配置界面（高通系模组高速拨号首选；自动拉起 uqmi）
+    N|uqmi|【可后装】【关联包】OpenWrt 轻量级 QMI 拨号控制工具（可被上方 luci-proto-qmi 自动拉起，并拉起 wwan）
+    N|kmod-usb-net-qmi-wwan|【必编预置】【关键模块】高通系 QMI WWAN 移动宽带内核驱动（自动拉起 kmod-usb-net、kmod-usb-wdm 与 kmod-mii）
+    N|luci-proto-mbim|【可后装】【关键插件】LuCI MBIM 4G/5G 拨号协议配置界面（高通/移远/广和通 5G 模组常用；自动拉起 umbim）
+    N|umbim|【可后装】【关联包】OpenWrt 轻量级 MBIM 拨号控制工具（可被上方 luci-proto-mbim 自动拉起）
+    N|kmod-usb-net-cdc-mbim|【必编预置】【关键模块】USB MBIM 移动宽带内核驱动（自动拉起 kmod-usb-net-cdc-ncm、kmod-usb-wdm 与 kmod-usb-net）
+    N|luci-proto-ncm|【可后装】【关键插件】LuCI NCM 4G/5G 拨号协议配置界面（主流 5G 模组低开销高速模式；自动拉起 comgt-ncm）
+    N|comgt-ncm|【可后装】【关联包】NCM 拨号与 AT 初始化控制脚本（可被上方 luci-proto-ncm 自动拉起，并拉起 comgt）
+    N|kmod-usb-net-huawei-cdc-ncm|【必编预置】【关键模块】华为系 CDC-NCM 4G/5G 网卡专用驱动（自动拉起 kmod-usb-net-cdc-ncm、kmod-usb-wdm 与 kmod-usb-net）
+    N|kmod-usb-net-cdc-ncm|【必编预置】【关联包】USB CDC-NCM 高速移动网卡驱动（可被上方 kmod-usb-net-cdc-mbim 与 -huawei-cdc-ncm 自动拉起，并拉起 kmod-usb-net）
+    N|kmod-usb-net-rndis|【必编预置】【关键模块】USB RNDIS 共享网络驱动（安卓手机 USB 共享 / 随身 Wi-Fi；自动拉起 kmod-usb-net-cdc-ether 与 kmod-usb-net）
+    N|kmod-usb-net-cdc-ether|【必编预置】【关联包】USB CDC-ECM/Ethernet 免驱网卡驱动（可被上方 kmod-usb-net-rndis 自动拉起，并拉起 kmod-usb-net）
+    N|kmod-usb-net|【必编预置】【关联包】USB 网络设备核心框架驱动（可被上方全部 kmod-usb-net-* 自动拉起，并拉起 kmod-mii）
+    N|kmod-usb-wdm|【必编预置】【关联包】USB WDM 抽象设备控制通道驱动（可被上方 kmod-usb-net-qmi-wwan / -cdc-mbim / -huawei-cdc-ncm 自动拉起）
+    N|kmod-mii|【必编预置】【关联包】MII 以太网物理层管理接口内核模块（可被上方 kmod-usb-net 自动拉起）
+    # · 3C) 3G/PPP 串口拨号、AT 指令串口驱动与模式切换工具
+    N|luci-proto-3g|【可后装】【关键插件】LuCI 3G/PPP 拨号协议配置界面（自动拉起 comgt 与 ppp）
+    N|kmod-usb-serial-option|【必编预置】【关键模块】Option 通用 4G/5G USB 调制解调器串口驱动（AT 指令口首选；自动拉起 kmod-usb-serial-wwan 与 kmod-usb-serial）
+    N|kmod-usb-serial-qualcomm|【必编预置】【关键模块】高通老款/特定型号 USB 调制解调器串口驱动（自动拉起 kmod-usb-serial-wwan 与 kmod-usb-serial）
+    N|kmod-usb-serial-wwan|【必编预置】【关联包】USB 无线广域网串口驱动基类（可被上方 kmod-usb-serial-option 与 -qualcomm 自动拉起，并拉起 kmod-usb-serial）
+    N|kmod-usb-serial|【必编预置】【关联包】USB 转串口核心驱动框架（可被上方 kmod-usb-serial-* 自动拉起）
+    N|kmod-usb-acm|【必编预置】【独立核心】USB CDC-ACM 虚拟串口驱动（部分 4G/5G 模组 AT 指令口；仅依赖 kmod-usb-core）
+    N|usb-modeswitch|【可后装】【关键工具】USB 网卡模式切换工具（将免驱光盘模式切为网卡/串口模式；自动拉起 libusb-1.0）
+    N|picocom|【可后装】【独立工具】轻量级串口调试终端（收发 AT 指令调试 4G/5G 模组）
+    # --- [4] 功能增强与视觉主题插件（均为用户态套件，可后期自行安装；默认 Y| 预装，改为 N| 可精简） ---
+    Y|luci-theme-maofan|【定制】【关键插件】maofan 现代化视觉主题（源自 huladabang/luci-theme-maofan，预置并自动设为系统默认界面）
+    Y|luci-app-ttyd|【可后装】【关键插件】TTYD 网页终端界面（浏览器直接访问光猫命令行；自动拉起 ttyd 主程序）
+    Y|luci-i18n-ttyd-zh-cn|【可后装】【关联包】TTYD 简体中文语言包（配套上方 luci-app-ttyd，不会自动拉起，需显式启用）
+    Y|openssh-sftp-server|【可后装】【独立工具】OpenSSH SFTP 文件传输服务（WinSCP / FileZilla 传文件必备）
+    Y|coreutils-stty|【可后装】【关键工具】GNU stty 串口/终端参数控制工具（4G/5G AT 调试常用，自动拉起 coreutils；已去重防 BusyBox 冲突）
+    # --- [5] 定制插件：网络共享替换 + honk / lucky 面板与核心（仅 Std 版编译） ---
+    # · 仅移除上游「网络共享」的旧 LuCI 前端；后端 samba4-server 必须保留（unishare 依赖它）
+    -luci-app-samba4
+    -luci-app-samba
+    -luci-app-ksmbd
+    -luci-app-cifsd
+    # · maofan 家庭网络仪表盘（源自 huladabang/luci-theme-maofan 多包仓库；如只想保留主题外观，删除以下 3 行即可）
+    Y|luci-app-maofan|【定制】【关键插件】maofan 家庭网络仪表盘（源自 huladabang/luci-theme-maofan，依赖 maofan-data）
+    Y|maofan-data|【定制】【关联包】maofan 数据采集守护进程（luci-app-maofan 的硬依赖）
+    Y|maofan-stun|【定制】【关联包】maofan 轻量 STUN NAT 探测工具（仪表盘 NAT 分级用）
+    # · 替换为 unishare 网络共享统一管理面板（面板 + 核心，源自 kenzok8/small-package）
+    #   注意：unishare 依赖 samba4-server + webdav2（会由依赖自动拉起），故 samba4-server 不可排除
+    Y|luci-app-unishare|【定制】【关键插件】unishare 网络共享统一管理面板（源自 kenzok8/small-package，自动拉起 unishare 核心）
+    Y|unishare|【定制】【关联包】unishare 网络共享核心（源自 kenzok8/small-package，依赖 samba4-server + webdav2）
+    Y|luci-compat|【定制】【依赖】LuCI Lua 兼容层（unishare 为 Lua CBI 应用，在 ucode LuCI 上运行必需）
+    # · honk 代理面板与核心（源自 kenzok8/small）
+    Y|luci-app-honk|【定制】【关键插件】honk 代理 LuCI 面板（源自 kenzok8/small，自动拉起 honk 核心）
+    Y|honk|【定制】【关联包】honk 代理核心（源自 kenzok8/small）
+    # · lucky 反向代理 / 内网穿透面板与核心（源自 gdy666/luci-app-lucky，仓库根目录含 lucky/ 与 luci-app-lucky/）
+    Y|luci-app-lucky|【定制】【关键插件】lucky 反向代理 LuCI 面板（源自 gdy666/luci-app-lucky，自动拉起 lucky 核心）
+    Y|lucky|【定制】【关联包】lucky 反向代理核心（源自 gdy666/luci-app-lucky）
+
+  CONFIG_4_PRO_MODULES: |
+    # 【已移除 Pro】本仓库仅编译 Std 标准版，以下 Pro 叠加插件全部停用（保留占位便于日后恢复）
+    # · 跨区依赖说明（以下透明代理内核模块已在上方 Std [1] 中存在并默认启用，用 # 注释保留占位）
+    # Y|kmod-nft-tproxy|【必编预置】【跨区复用】nftables TPROXY 透明代理核心（已在上方 Std [1] 代理内核模块中存在相同插件模块）
+    # Y|kmod-nft-socket|【必编预置】【跨区复用】nftables Socket 透明匹配模块（已在上方 Std [1] 代理内核模块中存在相同插件模块）
+    # Y|kmod-tun|【必编预置】【跨区复用】TUN/TAP 虚拟网卡驱动（已在上方 Std [1] 代理内核模块中存在相同插件模块）
+    # Y|kmod-inet-diag|【必编预置】【跨区复用】TCP/UDP Socket 诊断内核模块（已在上方 Std [1] 代理内核模块中存在相同插件模块）
+    # Y|kmod-netlink-diag|【必编预置】【跨区复用】Netlink 套接字诊断内核模块（已在上方 Std [1] 代理内核模块中存在相同插件模块）
+    N|luci-app-nikki|【已停用】Nikki LuCI 网页管理界面
+    N|nikki|【已停用】Nikki 透明代理主程序
+    N|luci-i18n-nikki-zh-cn|【已停用】Nikki 简体中文语言包
+    N|luci-app-rtp2httpd|【已停用】rtp2httpd LuCI 网页管理界面
+    N|rtp2httpd|【已停用】rtp2httpd IPTV 组播转单播服务
+    N|luci-i18n-rtp2httpd-zh-cn|【已停用】rtp2httpd 简体中文语言包
+
+  # 【额外扩展 Pro 插件】（可选；格式: 套件名|说明|外部仓库URL）
+  CONFIG_4_DEVICE_PRO_MODULES: |
+    N|luci-app-wol|【可后装】【关键插件】网络唤醒 LuCI 界面（自动拉起 etherwake 底层工具）|
 
   # ---------------------------------------------------------------------------
-  # 五、编译插件（与 PonWrt1-v8/v10/v11 保持一致，完整保留 TYFZA1 原生 RTL9617C 光猫 PON/OMCI/PE/Wi-Fi 功能）
+  # 5. 格式设置（一行一个值；本仓库原生输出已 FIT 签名的 sysupgrade.bin + telnet 安装包，ITB 自动忽略）
   # ---------------------------------------------------------------------------
-  # 【使用说明】
-  #   - 每行一个套件模块，格式：「套件名|发布页说明」或单写「套件名」（免写 CONFIG_PACKAGE_ 前缀）
-  #   - 新增：直接加一行库内套件名即自动编译入包；删除或行首加 # 即不编译；前加负号（如 -dnsmasq）可主动排除
-  #   - 下方 USB 蜂窝网卡驱动区块默认已注释（省时且避免挤压光猫 UBI 分区），有外接 4G/5G 网卡需求时删除行首 '# ' 即可恢复
-  STD_PLUGINS_ENABLED: 'Y'       # 标准版 (Std) 模块清单总开关（Y = 启用 / N = 停用，仅保留 TYFZA1 原生光猫基础系统）
-  PRO_PLUGINS_ENABLED: 'Y'       # 专业版 (Pro) 模块清单总开关（Y = 启用 / N = 停用）
-
-  # 【Std 标准版模块清单】（Std 与 Pro 版均会包含；TYFZA1 底层光猫驱动/PON/OMCI/PE 由上游基础配置自动保留）
-  STD_MODULES: |
-    # --- 核心主题与常用工具 ---
-    luci-theme-argon|Argon 视觉主题（并设为默认界面；若上游 Feed 未收录则自动拉取官方库）
-    luci-app-ttyd|TTYD Web 网页终端机
-    luci-i18n-ttyd-zh-cn|TTYD 简中语言包
-    openssh-sftp-server|OpenSSH SFTP 文件传输服务
-    coreutils-stty|GNU Coreutils stty 终端/串口行设置工具（全版本内置，自动去重并规避 BusyBox stty 冲突）
-    # luci-app-ddns|动态域名 DDNS LuCI 界面（可按需取消注释启用）
-    # ddns-scripts|动态域名 DDNS 脚本（可按需取消注释启用）
-    # --- 网络加速与代理底层内核模块 ---
-    kmod-tcp-bbr|TCP BBR 高速拥塞控制（默认启用）
-    kmod-netlink-diag|Netlink 网络诊断内核模块
-    kmod-inet-diag|Socket 状态诊断内核模块
-    kmod-nft-socket|nftables Socket 匹配内核模块
-    kmod-nft-tproxy|nftables TPROXY 透明代理内核模块
-    kmod-tun|TUN/TAP 虚拟网络接口内核模块
-    # --- USB 蜂窝网卡与移动宽带驱动（默认已注释停用，缩短编译时间并节省闪存分区空间） ---
-    # 【恢复说明】如需在光猫 USB 口外接 4G/5G 上网卡、随身 Wi-Fi 或手机 USB 共享网络，删除下方对应行首的「# 」即可恢复编译：
-    # kmod-mii|MII 网络接口内核模块
-    # kmod-usb-wdm|USB WDM 驱动模块
-    # kmod-usb-acm|USB CDC ACM 串口驱动
-    # kmod-usb-net|USB 网络接口内核模块
-    # kmod-usb-net-rndis|USB RNDIS 网络共享驱动
-    # kmod-usb-net-cdc-ether|USB CDC Ethernet 驱动
-    # kmod-usb-net-cdc-ncm|USB CDC NCM 驱动
-    # kmod-usb-net-huawei-cdc-ncm|华为 CDC NCM 驱动
-    # kmod-usb-net-cdc-mbim|USB MBIM 移动宽带驱动
-    # kmod-usb-net-qmi-wwan|USB QMI WWAN 移动宽带驱动
-    # kmod-usb-serial|USB 串口核心驱动
-    # kmod-usb-serial-wwan|USB WWAN 串口驱动
-    # kmod-usb-serial-option|Option USB 调制解调器驱动
-    # kmod-usb-serial-qualcomm|高通 USB 调制解调器驱动
-    # usb-modeswitch|USB 模式切换工具
-    # uqmi|QMI 拨号控制工具
-    # umbim|MBIM 拨号控制工具
-    # comgt-ncm|NCM 拨号工具
-    # picocom|轻量串口调试终端
-    # luci-proto-3g|3G/PPP 拨号 LuCI 界面
-    # luci-proto-qmi|QMI 拨号 LuCI 界面
-    # luci-proto-mbim|MBIM 拨号 LuCI 界面
-    # luci-proto-ncm|NCM 拨号 LuCI 界面
-
-  # 【Pro 专业版模块清单】（在 Std 基础上增量叠加编译，与 PonWrt1-v8/v10/v11 完全一致）
-  PRO_MODULES: |
-    nikki|Nikki 透明代理主程序（保留 yq 依赖，去原版 mihomo 改用预置 arm64 Alpha-Smart 核心）
-    luci-app-nikki|Nikki LuCI 管理界面
-    luci-i18n-nikki-zh-cn|Nikki 简中语言包
-    rtp2httpd|rtp2httpd 原生 C 版 IPTV 串流转发服务
-    luci-app-rtp2httpd|rtp2httpd LuCI 管理界面
-    luci-i18n-rtp2httpd-zh-cn|rtp2httpd 简中语言包
-
-  # 【额外扩展 Pro 模块清单】（可选，仅加入 Pro 版本；支持填写第三方 Git 仓库自动拉取集成）
-  # 格式：套件名|发布页说明|外部仓库网址(选填，官方库套件免填)
-  EXTRA_PRO_MODULES: |
-    # luci-app-wol|网络唤醒插件|
+  CONFIG_5_FORMAT: |
+    Y|BIN                                # 已 FIT 签名 sysupgrade.bin + telnet-install.tar.gz
+    Y|ITB                                # 本仓库不产出独立 .itb，将自动静默忽略
 
   # ---------------------------------------------------------------------------
-  # 六、固件预设（网络、凭证、国家/地区、时区 — 留空 '' 即保留 TYFZA1 原厂默认）
+  # 6. 编译版本（仅一行有效值；release-1 自动跟随 PonWRT-TYFZA1 默认稳定分支；亦可手填分支/Tag）
   # ---------------------------------------------------------------------------
-  LAN_IP: '192.168.3.3'          # 默认 LAN 管理 IP（合法 IPv4；留空 '' 则保留 TYFZA1 原厂默认）
-  DEVICE_HOSTNAME: 'TYFZA1' # 默认光猫主机名（已避开 Bash 保留变量 HOSTNAME；留空 '' 保留原厂默认）
-  LOGIN_USER: 'root'             # 默认管理员账号（改为如 admin 将自动建立完整 LuCI/SSH 权限账号并同步认证策略）
-  LOGIN_PASS: ''                 # 默认登录密码（留空 '' = 不覆写/沿用默认；公开仓库强烈建议改设于 Secret: ROUTER_LOGIN_PASS）
-  COUNTRY_CODE: 'SG'             # 国家/地区代码（留空 '' 则不覆写无线监管域 country）
-  TIMEZONE: 'Asia/Singapore'      # 系统时区（默认 Asia/Shanghai；自动映射 POSIX 时区 CST-8）
+  CONFIG_6_VERSION: |
+    Y|release-1
 
   # ---------------------------------------------------------------------------
-  # 七、编译加速、官方回归校验与发布保留策略
+  # 7. 编译机型（一行一个值；【光猫支持 ALL】将下方 N|ALL 改为 Y|ALL 即可一键编译本项目支持的全部机型）
   # ---------------------------------------------------------------------------
-  ENABLE_CCACHE: 'Y'             # 【稳健提速开关】Y = 启用 ccache 编译缓存（二次构建缩短 20~40 分钟，零副作用）/ N = 关闭
-  CCACHE_MAX_SIZE: '1.5G'        # ccache 磁盘上限（默认 1.5G，兼顾命中率并防触及 GitHub 10GB 缓存配额）
-  UPX_COMPRESS_BINS: 'Y'         # 预置 arm64 mihomo 与 yq 压缩开关（Y = 启用 UPX --best --lzma 极致压缩并校验，较 -9 多省 ~5 MiB / N = 不压缩）
-  SQUASHFS_BLOCK_SIZE: '1024'    # SquashFS 压缩块大小 (KiB)：1024（推荐，较默认 256K 再省 ~1.5~2.5 MiB 防超 32.09 MiB OEM 分区上限）/ 512 / 256 / default
-  MIHOMO_EMBED_MODE: 'embed'     # Pro 版 mihomo 核心部署方式：embed = 预置进固件 SquashFS（默认）/ external = 不内置核心（再省 ~9 MiB，刷机后写入 overlay）
-  RUST_TOOLCHAIN_VER: 'stable'   # OMCI Rust 编译器版本（stable = 每次拉取最新稳定版，失败自动回退上游 build-release.yml 锁定版；亦支持 auto 或指定版本号）
-  RUN_REGRESSION_CHECKS: 'Y'     # 官方驱动/存储/板级/LuCI 回归测试（完全对应 build-release.yml 校验项；Y = 启用 / N = 跳过）
-  RUN_PE_DEEP_CHECKS: 'N'        # 深度 PE 固件模拟与 Wi-Fi 清理测试（对应 pr-checks.yml & network-feedback-checks.yml；默认 N 省时）
-  KEEP_MANUAL_RELEASES: '1'      # 仅保留最近 N 次「手动编译」发布（默认 1；设为 0 表示不清理手动与历史旧版发布）
-  KEEP_AUTO_RELEASES: '2'        # 仅保留最近 N 次「自动编译」发布（默认 2；设为 0 表示不清理自动发布；两项均为 0 则跳过全部清理）
+  CONFIG_7_DEVICES: |
+    N|ALL                                # 改为 Y|ALL 即一键编译本项目支持的全部光猫机型
+    Y|tyfza1_rtl9617c|TYFZA1 光猫 (2.5G 口版 · RTL9617C)
+
+  # ---------------------------------------------------------------------------
+  # 8. 国家、地区、语言、时区设置（默认 Wi-Fi 台湾 TW / 简体中文 zh_cn / +8 台湾 Asia/Taipei）
+  # ---------------------------------------------------------------------------
+  CONFIG_8_LOCALE: |
+    Y|COUNTRY_CODE: 'TW'                 # Wi-Fi 无线监管域国家/地区（默认 TW 台湾）
+    Y|LANGUAGE: 'zh_cn'                  # 系统界面语言（默认 zh_cn 简体中文，编译时自动合入简体中文语言包）
+    Y|TIMEZONE: 'Asia/Singapore'         # 系统时区（新加坡 +8 Asia/Singapore，自动映射 POSIX 时区）
+
+  # ---------------------------------------------------------------------------
+  # 9. 发布结果保留数量（默认仅保留最新 3 个编译发布结果；编译成功发布后自动清理旧版及 Tag）
+  # ---------------------------------------------------------------------------
+  CONFIG_9_RETENTION: |
+    Y|KEEP_LATEST_RELEASES: '3'          # 始终仅保留最新 3 个发布结果（0 = 全部保留不清理）
+
+  # ---------------------------------------------------------------------------
+  # 10. 其他高级与巡检参数（统一遵循 Y/N 规则，按顺序依次排列）
+  # ---------------------------------------------------------------------------
+  CONFIG_10_OTHER: |
+    Y|SILENT_SKIP_ON_IDLE_DAY: 'Y'       # 非编译日静默跳过不刷屏发布页
+    Y|UPSTREAM_CHECK: 'N'                # [hybrid 专用] 每日上游巡检开关
+    Y|TRACK_PLUGINS: 'N'                 # [hybrid 专用] 是否同步追踪外部插件更新
+    Y|SCHEDULE_MODE: 'weekly_fri'        # [hybrid 专用] 定时编译规则
+    Y|SKIP_SCHED_IF_BUILT_TODAY: 'Y'     # 同日去重保护
+    Y|SCHEDULE_JITTER_SEC: '15'          # 排程启动随机错峰延迟上限（秒）
+    Y|PROBE_MAX_RETRIES: '5'             # API 与探测最大重试次数
+    Y|TYFZA1_REPO: 'https://github.com/LeoooChen/PonWRT-TYFZA1.git'
+    Y|RUNTIME_INPUTS_REPO: 'LeoooChen/PonWRT-TYFZA1'
+    Y|RUNTIME_INPUTS_TAG: 'auto'
+    Y|RUNTIME_INPUTS_ASSET: 'auto'
+    Y|BASE_CONFIG_FILE: ''               # 可选：仓库内自定义基础 .config 相对路径
+    Y|DEVICE_PROFILE: 'tyfza1_rtl9617c'
+    Y|DEVICE_NAME: 'TYFZA1 (2.5G 口版 · RTL9617C)'
+    Y|DEVICE_SPEC: 'RTL9617C 四核 Cortex-A55 (arm64) · 2.5G LAN · 原生 PE/OMCI · FIT 签名'
+    Y|DEVICE_ARCH: 'arm64'
+    Y|INCLUDE_APK_TARBALL: 'Y'           # 附带离线 apk 软件仓库
+    Y|INCLUDE_SOURCE_ARCHIVE: 'Y'        # 附带 GPL 源码包与 COPYING
+    Y|INCLUDE_METADATA: 'Y'              # 附带 .config 与 profiles.json 元数据
+    Y|LAN_IP: '192.168.3.3'              # 默认 LAN 管理 IP
+    Y|DEVICE_HOSTNAME: 'TYFZA1'          # 默认光猫主机名
+    Y|LOGIN_USER: 'root'                 # 默认管理员账号
+    Y|LOGIN_PASS: ''                     # 默认密码（留空不覆写；建议用 Secret: ROUTER_LOGIN_PASS）
+    Y|ENABLE_DL_CACHE: 'Y'               # 启用源码包缓存
+    Y|ENABLE_CCACHE: 'Y'                 # 启用 ccache 编译缓存
+    Y|CCACHE_MAX_SIZE: '1.2G'            # ccache 上限
+    Y|UPX_COMPRESS_BINS: 'Y'             # UPX --best --lzma 压缩 mihomo 与 yq
+    Y|SQUASHFS_BLOCK_SIZE: '1024'        # 1024K 极限压缩（Std 严守 32.09 MiB OEM 红线，Pro 支持 v0.9.4+ 扩容大镜像模式）
+    Y|MIHOMO_EMBED_MODE: 'embed'         # Pro 版 mihomo 部署方式 (embed / external)
+    Y|RUST_TOOLCHAIN_VER: 'stable'       # OMCI Rust 工具链版本
+    Y|RUN_REGRESSION_CHECKS: 'Y'         # 官方驱动/存储/板级/LuCI 回归测试
+    Y|RUN_PE_DEEP_CHECKS: 'N'            # 深度 PE 固件模拟测试（默认 N 省时）
+    Y|RELEASE_CDN_URL: 'https://ghfast.top/'       # Release 主加速代理前缀（留空 '' 或改为 N| 隐藏 CDN 链接，可换自建 CF Worker）
+    Y|RELEASE_MIRROR_URL: 'https://gh-proxy.com/'  # Release 备用加速代理前缀（留空 '' 或改为 N| 隐藏 Mirror 链接）
 
 on:
-  schedule:
-    # 1) 每日上游巡检：默认 UTC 22:23 = UTC+8 06:23（欧洲深夜/美东下班后，全球低谷且避开 :00/:15/:30/:45 高峰）
-    - cron: '23 22 * * *'
-    # 2) 编译检查定时：默认 UTC 01:37 = UTC+8 09:37（与巡检错开 3 小时 14 分钟避免编译排队碰撞，避开 UTC 00:00 洪峰）
-    - cron: '37 1 * * *'
-    # 【免换算时区可选方案】若常修改上方巡检/定时时间，可取消下方每小时通配唤醒注释（内置抗延迟 [-5,+59] 分钟窗口与当日防重，非时段静默跳过）：
-    # - cron: '23 * * * *'
+  # 【已关闭自动排程】本仓库改为仅手动 workflow_dispatch 触发编译；如需恢复定时编译，取消下方注释即可
+  # schedule:
+  #   # 统一单点离峰唤醒（北京时间 05:23 = UTC 21:23）
+  #   - cron: '23 21 * * *'
+  #   # 【免换算时区可选方案】取消下方每小时通配唤醒注释即可任意修改时间免换算 UTC
+  #   # - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       branch:
@@ -175,14 +264,12 @@ on:
           - sysupgrade+telnet
           - sysupgrade
       edition:
-        description: '固件规格 (Std+Pro 增量双版 / Std 仅标准版 / Pro 仅专业版)'
+        description: '固件规格 (本仓库仅编译 Std 标准版)'
         required: false
-        default: 'Std+Pro'
+        default: 'Std'
         type: choice
         options:
-          - Std+Pro
           - Std
-          - Pro
       std_plugins:
         description: '【Std 标准版插件】Y=启用顶部 STD_MODULES 清单 / N=停用（纯净 TYFZA1 基础系统）'
         required: false
@@ -190,9 +277,9 @@ on:
         type: choice
         options: ['Y', 'N']
       pro_plugins:
-        description: '【Pro 专业版插件】Y=启用顶部 PRO_MODULES 清单 / N=停用'
+        description: '【已移除 Pro】保留占位；本仓库仅编译 Std，此开关无实际作用'
         required: false
-        default: 'Y'
+        default: 'N'
         type: choice
         options: ['Y', 'N']
       run_checks:
@@ -247,6 +334,7 @@ jobs:
     steps:
       - name: 解析模块清单、锁定 PonWRT-TYFZA1 上游 Commit 并执行自动触发判定
         id: meta
+        timeout-minutes: 8
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
@@ -264,6 +352,282 @@ jobs:
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
           export GIT_ASKPASS=true
+
+          # === [final 统一规范解析引擎] 解析 CONFIG_1..10 (支持 Y/N + 空格/_/-/| 前缀、编号、空值策略、光猫 ALL) ===
+          FINAL_SPEC_JSON='{"wf_kind": "ponwrt_tyfza1", "supported_os": ["OpenWrt"], "supported_fmt": ["BIN"], "default_ver": "release-1", "is_ont": true, "all_devices_catalog": ["tyfza1_rtl9617c|TYFZA1 光猫 (2.5G 口版 · RTL9617C)"]}' python3 - << 'FINAL_PY' > /tmp/final_resolved_env.sh
+          import json, os, re, shlex
+
+          spec = json.loads(os.environ["FINAL_SPEC_JSON"])
+          wf_kind = spec["wf_kind"]
+          supported_os = spec["supported_os"]
+          supported_fmt = spec["supported_fmt"]
+          default_ver = spec["default_ver"]
+          is_ont = spec["is_ont"]
+          all_devices_catalog = spec["all_devices_catalog"]
+
+          def strip_inline_comment(s: str) -> str:
+              in_sq = in_dq = False
+              out = []
+              for i, ch in enumerate(s):
+                  if ch == "'" and not in_dq:
+                      in_sq = not in_sq
+                  elif ch == '"' and not in_sq:
+                      in_dq = not in_dq
+                  elif ch == "#" and not in_sq and not in_dq:
+                      if i == 0 or s[i - 1].isspace():
+                          break
+                  out.append(ch)
+              return "".join(out).strip()
+
+          def parse_yn_line(raw: str):
+              s = raw.strip()
+              if not s or s.startswith("#"):
+                  return None
+              # N 后带 空格 / _ / - / | 视为无效/忽略（绝不误伤 nikki / nokia_*）
+              if re.match(r'^[Nn][\s_\-|]+', s):
+                  return None
+              # Y 后带 空格 / _ / - / | 剥离前缀视为有效（绝不误伤 youhua_*）
+              m_yes = re.match(r'^[Yy][\s_\-|]+(.*)$', s)
+              if m_yes:
+                  s = m_yes.group(1).strip()
+              if not s or s.startswith("#"):
+                  return None
+              return s
+
+          def strip_item_numbering(s: str) -> str:
+              s2 = re.sub(r'^(?:\[\d+\]|\d+[.)]|\d+\s+|[SPsp]\d+[.)|:\s]+|\d+\|)\s*', '', s).strip()
+              return s2 or s
+
+          def parse_kv_block(raw_text: str) -> dict:
+              res = {}
+              for raw in (raw_text or "").splitlines():
+                  s = parse_yn_line(raw)
+                  if not s:
+                      continue
+                  s = strip_inline_comment(s)
+                  if not s:
+                      continue
+                  m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(.*)$', s)
+                  if not m:
+                      continue
+                  k = m.group(1).strip()
+                  v = m.group(2).strip()
+                  if len(v) >= 2 and ((v[0] == "'" and v[-1] == "'") or (v[0] == '"' and v[-1] == '"')):
+                      v = v[1:-1]
+                  res[k] = v
+              return res
+
+          def parse_list_block(raw_text: str, strip_num: bool = True, keep_pipe_desc: bool = False) -> list:
+              items = []
+              for raw in (raw_text or "").splitlines():
+                  s = parse_yn_line(raw)
+                  if not s:
+                      continue
+                  s = strip_inline_comment(s)
+                  if not s:
+                      continue
+                  if strip_num:
+                      s = strip_item_numbering(s)
+                  if not s:
+                      continue
+                  if not keep_pipe_desc and "|" in s:
+                      s = s.split("|", 1)[0].strip()
+                  if s:
+                      items.append(s)
+              return items
+
+          out_env = {}
+
+          # 1. 自动编译时间设置 (为空或全部无效 -> off，仅手动触发)
+          kv1 = parse_kv_block(os.environ.get("CONFIG_1_TRIGGER", ""))
+          t_mode = kv1.get("BUILD_TRIGGER_MODE", "").strip()
+          out_env["BUILD_TRIGGER_MODE"] = t_mode if t_mode else "off"
+          for k in ("SCHEDULE_TIME", "UPSTREAM_CHECK_TIME", "INSPECT_TIME", "SCHEDULE_BUILD_TIME"):
+              if k in kv1 and kv1[k].strip():
+                  out_env[k] = kv1[k].strip()
+          if "SCHEDULE_TIME" in out_env:
+              out_env.setdefault("UPSTREAM_CHECK_TIME", out_env["SCHEDULE_TIME"])
+              out_env.setdefault("INSPECT_TIME", out_env["SCHEDULE_TIME"])
+              out_env.setdefault("SCHEDULE_BUILD_TIME", out_env["SCHEDULE_TIME"])
+
+          # 2. 编译系统平台 (一行一个值；空=全部；不存在则忽略)
+          raw_os = parse_list_block(os.environ.get("CONFIG_2_OS", ""), strip_num=True, keep_pipe_desc=False)
+          if not raw_os:
+              eff_os = list(supported_os)
+          else:
+              eff_os = []
+              for tok in raw_os:
+                  low = tok.lower()
+                  for sup in supported_os:
+                      if sup.lower() == low and sup not in eff_os:
+                          eff_os.append(sup)
+          if not eff_os:
+              out_env["FINAL_SKIP_REASON"] = f"CONFIG_2_OS 所选系统平台 ({raw_os}) 不存在于本仓库 (支持: {supported_os})，已按规则忽略。"
+              out_env["BUILD_OS"] = "+".join(supported_os)
+          else:
+              out_env["BUILD_OS"] = "+".join(eff_os)
+
+          # 3. 编译规格 (Std / Pro；空=全部)
+          raw_ed = parse_list_block(os.environ.get("CONFIG_3_EDITION", ""), strip_num=True, keep_pipe_desc=False)
+          if not raw_ed:
+              eff_ed = ["Std", "Pro"]
+          else:
+              eff_ed = []
+              for tok in raw_ed:
+                  low = tok.lower()
+                  if low == "std" and "Std" not in eff_ed:
+                      eff_ed.append("Std")
+                  elif low == "pro" and "Pro" not in eff_ed:
+                      eff_ed.append("Pro")
+                  elif low in ("std+pro", "all"):
+                      for x in ("Std", "Pro"):
+                          if x not in eff_ed:
+                              eff_ed.append(x)
+          if not eff_ed:
+              eff_ed = ["Std", "Pro"]
+          out_env["BUILD_EDITION"] = "+".join(eff_ed)
+
+          # 4. Std / Pro / 机型专属 Pro 插件设置 (自动去重)
+          def dedup_pkg_lines(lines_in):
+              seen, res = set(), []
+              for ln in lines_in:
+                  key = ln.split("|", 1)[0].strip()
+                  if key and key not in seen:
+                      seen.add(key)
+                      res.append(ln)
+              return res
+
+          std_lines = dedup_pkg_lines(parse_list_block(os.environ.get("CONFIG_4_STD_MODULES", ""), strip_num=True, keep_pipe_desc=True))
+          pro_lines = dedup_pkg_lines(parse_list_block(os.environ.get("CONFIG_4_PRO_MODULES", ""), strip_num=True, keep_pipe_desc=True))
+          dev_pro_lines = parse_list_block(os.environ.get("CONFIG_4_DEVICE_PRO_MODULES", ""), strip_num=True, keep_pipe_desc=True)
+
+          out_env["STD_MODULES"] = "\n".join(std_lines)
+          out_env["PRO_MODULES"] = "\n".join(pro_lines)
+          if wf_kind == "ponwrt_tyfza1":
+              out_env["EXTRA_PRO_MODULES"] = "\n".join(dev_pro_lines)
+          else:
+              out_env["DEVICE_PRO_MODULES"] = "\n".join(dev_pro_lines)
+          out_env["STD_PLUGINS_ENABLED"] = "Y" if std_lines else "N"
+          out_env["PRO_PLUGINS_ENABLED"] = "Y" if (pro_lines or dev_pro_lines) else "N"
+
+          # 规则 3: 即使选了 Pro 版，若 Pro 插件列表为空仍取消 Pro 版编译
+          if not pro_lines and not dev_pro_lines:
+              if eff_ed == ["Pro"]:
+                  out_env["FINAL_SKIP_REASON"] = out_env.get("FINAL_SKIP_REASON") or "仅选择了 Pro 规格，但 Pro 插件列表为空（或全部 N 停用），已按规则取消 Pro 版编译。"
+              elif "Pro" in eff_ed:
+                  eff_ed = [x for x in eff_ed if x != "Pro"]
+                  out_env["BUILD_EDITION"] = "+".join(eff_ed) or "Std"
+
+          # 5. 格式设置 (BIN / ITB；空=全部；不存在则忽略)
+          raw_fmt = parse_list_block(os.environ.get("CONFIG_5_FORMAT", ""), strip_num=True, keep_pipe_desc=False)
+          if not raw_fmt:
+              eff_fmt = list(supported_fmt)
+          else:
+              eff_fmt = []
+              for tok in raw_fmt:
+                  up = tok.upper()
+                  if up in ("BIN+ITB", "ALL"):
+                      for s_f in supported_fmt:
+                          if s_f not in eff_fmt:
+                              eff_fmt.append(s_f)
+                  elif up in supported_fmt and up not in eff_fmt:
+                      eff_fmt.append(up)
+          if not eff_fmt:
+              out_env["FINAL_SKIP_REASON"] = out_env.get("FINAL_SKIP_REASON") or f"CONFIG_5_FORMAT 所选格式 ({raw_fmt}) 不存在于本仓库 (支持: {supported_fmt})，已按规则忽略。"
+              eff_fmt = list(supported_fmt)
+          if wf_kind == "ponwrt_tyfza1":
+              out_env["BUILD_FORMAT"] = "all"
+          else:
+              if set(eff_fmt) >= {"BIN", "ITB"}:
+                  out_env["BUILD_FORMAT"] = "bin+itb"
+              elif "ITB" in eff_fmt:
+                  out_env["BUILD_FORMAT"] = "itb"
+              else:
+                  out_env["BUILD_FORMAT"] = "bin"
+
+          # 6. 编译版本 (仅一行有效值，为空默认 release-1)
+          raw_ver = parse_list_block(os.environ.get("CONFIG_6_VERSION", ""), strip_num=True, keep_pipe_desc=False)
+          ver_val = raw_ver[0] if raw_ver else default_ver
+          if wf_kind == "immortalwrt_cs":
+              v_low = ver_val.lower()
+              if v_low.startswith("release"):
+                  out_env["BUILD_VERSION"] = "wifi6-stable"
+              elif v_low.startswith("dev"):
+                  out_env["BUILD_VERSION"] = "wifi6-dev"
+              else:
+                  out_env["BUILD_VERSION"] = ver_val
+          elif wf_kind == "ponwrt_tyfza1":
+              out_env["TYFZA1_BRANCH"] = "default" if ver_val.lower().startswith(("release", "dev")) else ver_val
+          elif wf_kind == "rtl9617c_dual":
+              if not ver_val.lower().startswith(("release", "dev")):
+                  out_env["OPENWRT_BRANCH"] = ver_val
+          else:
+              out_env["BUILD_VERSION"] = ver_val
+
+          # 7. 编译机型 (一行一个值；光猫支持 ALL / Y|ALL 编译全部支持机型)
+          raw_devs = parse_list_block(os.environ.get("CONFIG_7_DEVICES", ""), strip_num=True, keep_pipe_desc=True)
+          has_all_kw = any(d.split("|", 1)[0].strip().upper() == "ALL" for d in raw_devs)
+          if is_ont and has_all_kw and all_devices_catalog:
+              final_devs = list(all_devices_catalog)
+          else:
+              final_devs = [d for d in raw_devs if d.split("|", 1)[0].strip().upper() != "ALL"]
+          if wf_kind != "ponwrt_tyfza1":
+              out_env["DEVICES"] = "\n".join(final_devs)
+          else:
+              if not final_devs:
+                  out_env["FINAL_SKIP_REASON"] = out_env.get("FINAL_SKIP_REASON") or "CONFIG_7_DEVICES 未启用任何 TYFZA1 光猫机型，跳过编译。"
+
+          # 8. 国家、地区、语言、时区设置 (默认 TW / zh_cn / Asia/Taipei)
+          kv8 = parse_kv_block(os.environ.get("CONFIG_8_LOCALE", ""))
+          out_env["COUNTRY_CODE"] = kv8.get("COUNTRY_CODE") or kv8.get("WIFI_COUNTRY") or "TW"
+          out_env["LANGUAGE"] = kv8.get("LANGUAGE") or "zh_cn"
+          out_env["TIMEZONE"] = kv8.get("TIMEZONE") or "Asia/Taipei"
+
+          # 9. 发布结果保留数量 (默认最新 3 个，总计保留最新 N 个)
+          kv9 = parse_kv_block(os.environ.get("CONFIG_9_RETENTION", ""))
+          keep_latest = kv9.get("KEEP_LATEST_RELEASES", "3").strip()
+          if not re.fullmatch(r'\d+', keep_latest):
+              keep_latest = "3"
+          out_env["KEEP_LATEST_RELEASES"] = keep_latest
+          out_env["KEEP_MANUAL_RELEASES"] = keep_latest
+          out_env["KEEP_AUTO_RELEASES"] = keep_latest
+
+          # 10. 其他高级与巡检参数 (按同样 Y/N 规则导出)
+          kv10 = parse_kv_block(os.environ.get("CONFIG_10_OTHER", ""))
+          out_env["RELEASE_CDN_URL"] = kv10.get("RELEASE_CDN_URL", "").strip()
+          out_env["RELEASE_MIRROR_URL"] = kv10.get("RELEASE_MIRROR_URL", "").strip()
+          for k, v in kv10.items():
+              if k not in out_env or not out_env[k]:
+                  out_env[k] = v
+
+          for k, v in out_env.items():
+              print(f"export {k}={shlex.quote(str(v))}")
+          FINAL_PY
+          source /tmp/final_resolved_env.sh
+          if [ -n "${FINAL_SKIP_REASON:-}" ]; then
+            echo "::notice::${FINAL_SKIP_REASON}"
+            echo "### ⏭️ ${FINAL_SKIP_REASON}" >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "should_build=false"
+              echo "build_only=false"
+              echo "update_release_only=false"
+              echo "sync_release_status=false"
+              echo "should_record=false"
+              echo "record_check_to_release=N"
+              echo "resolved_ver=skipped"
+              echo "artifact_ver=skipped"
+              echo "tyfza1_short=skipped"
+              echo "bundle_short=skipped"
+              echo 'build_matrix_json={"include":[]}'
+              echo 'build_config_json={}'
+              echo 'release_meta_json={}'
+              echo 'check_report_json={}'
+              echo "enable_dl_cache=N"
+              echo "enable_ccache=N"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
 
           # 通用指数退避 + 随机抖动重试（支持网络抖动与瞬时限流，最长单次退避 45s）
           retry() {
@@ -330,8 +694,29 @@ jobs:
           DEV_SPEC="${DEVICE_SPEC:-RTL9617C 四核 Cortex-A55 (arm64) · 2.5G LAN · 原生 PE/OMCI · FIT 签名}"
           ARCH_VAL="${DEVICE_ARCH:-arm64}"
 
-          UPSTREAM_CHK=$(norm_yn "${UPSTREAM_CHECK:-Y}")
-          TRACK_PLG=$(norm_yn "${TRACK_PLUGINS:-N}")
+          TRIGGER_MODE_RAW="${BUILD_TRIGGER_MODE:-weekly_fri}"
+          TRIGGER_MODE_NORM=$(printf '%s' "$TRIGGER_MODE_RAW" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+          SILENT_IDLE_SKIP=$(norm_yn "${SILENT_SKIP_ON_IDLE_DAY:-Y}")
+          case "$TRIGGER_MODE_NORM" in
+            off|none|disabled|0|false)
+              UPSTREAM_CHK="N"; TRACK_PLG="N"; SCHED_MODE="off"
+              ;;
+            upstream|upstream_only)
+              UPSTREAM_CHK="Y"; TRACK_PLG="N"; SCHED_MODE="off"
+              ;;
+            upstream+plugins|plugins|upstream_plugins|upstream+plugin)
+              UPSTREAM_CHK="Y"; TRACK_PLG="Y"; SCHED_MODE="off"
+              ;;
+            hybrid|custom)
+              UPSTREAM_CHK=$(norm_yn "${UPSTREAM_CHECK:-N}")
+              TRACK_PLG=$(norm_yn "${TRACK_PLUGINS:-N}")
+              SCHED_MODE="${SCHEDULE_MODE:-weekly_fri}"
+              ;;
+            *)
+              UPSTREAM_CHK="N"; TRACK_PLG="N"; SCHED_MODE="$TRIGGER_MODE_RAW"
+              ;;
+          esac
+          EN_DL_CACHE=$(norm_yn "${ENABLE_DL_CACHE:-Y}")
           EN_CCACHE=$(norm_yn "${ENABLE_CCACHE:-Y}")
           EN_UPX=$(norm_yn "${UPX_COMPRESS_BINS:-Y}")
           SQFS_BLK="${SQUASHFS_BLOCK_SIZE:-1024}"
@@ -357,9 +742,8 @@ jobs:
             echo "::warning::CCACHE_MAX_SIZE='${CCACHE_LIMIT}' 格式无效，自动回退为 1.5G"
             CCACHE_LIMIT="1.5G"
           fi
-          SCHED_MODE="${SCHEDULE_MODE:-monthly_1}"
-          CHECK_TIME_RAW="${UPSTREAM_CHECK_TIME:-06:23}"
-          SCHED_TIME_RAW="${SCHEDULE_TIME:-09:37}"
+          CHECK_TIME_RAW="${UPSTREAM_CHECK_TIME:-05:23}"
+          SCHED_TIME_RAW="${SCHEDULE_TIME:-05:23}"
           JITTER_MAX="${SCHEDULE_JITTER_SEC:-15}"
           if [[ ! "$JITTER_MAX" =~ ^[0-9]+$ ]] || [ "$JITTER_MAX" -gt 120 ]; then
             echo "::warning::SCHEDULE_JITTER_SEC='${JITTER_MAX}' 无效（允许 0~120），自动回退为 15 秒"
@@ -587,15 +971,15 @@ jobs:
           pro_neg_pkgs = {m["pkg"] for m in pro_modules if m.get("neg")}
 
           enable_bbr = "Y" if (en_std_plg == "Y" and "kmod-tcp-bbr" in std_pkgs) else "N"
-          enable_argon = "Y" if (en_std_plg == "Y" and "luci-theme-argon" in std_pkgs) else "N"
+          enable_theme = "Y" if (en_std_plg == "Y" and "luci-theme-maofan" in std_pkgs) else "N"
           has_pro_plugins = "true" if (need_pro == "true" and en_pro_plg == "Y" and (len(pro_pkgs) > 0 or len(extra_pro_modules) > 0)) else "false"
 
           if variants == "Std Pro" and has_pro_plugins == "false":
               print("::warning::未启用任何 Pro 插件模块，自动将 Std+Pro 收敛为仅编译 Std（避免重复产出完全相同固件）！", file=sys.stderr)
               variants, need_pro = "Std", "false"
           elif variants == "Pro" and has_pro_plugins == "false":
-              print("::warning::选择了 Pro 规格但未启用任何 Pro 插件模块，自动收敛为 Std（避免产出空壳 Pro 固件）！", file=sys.stderr)
-              variants, need_pro = "Std", "false"
+              print("::notice::选择了仅 Pro 规格，但 Pro 插件列表为空（或已停用），按规则取消 Pro 版编译！", file=sys.stderr)
+              variants, need_pro = "CANCEL_PRO", "false"
 
           need_nikki_std = "true" if (en_std_plg == "Y" and ("nikki" in std_pkgs or "luci-app-nikki" in std_pkgs)) else "false"
           need_nikki_pro = "true" if (need_pro == "true" and en_pro_plg == "Y" and ("nikki" in pro_pkgs or "luci-app-nikki" in pro_pkgs)) else "false"
@@ -617,7 +1001,7 @@ jobs:
               "img_fmt": img_fmt, "variants": variants, "edition_label": edition_label, "variants_slug": variants_slug,
               "need_pro": need_pro, "en_std_plg": en_std_plg, "en_pro_plg": en_pro_plg,
               "std_modules": std_modules, "pro_modules": pro_modules, "extra_pro_modules": extra_pro_modules,
-              "enable_bbr": enable_bbr, "enable_argon": enable_argon,
+              "enable_bbr": enable_bbr, "enable_theme": enable_theme,
               "need_nikki": need_nikki, "need_nikki_std": need_nikki_std, "need_rtp": need_rtp, "need_rtp_std": need_rtp_std,
               "exclude_yq": exclude_yq, "has_pro_plugins": has_pro_plugins,
               "keep_manual": keep_man_int, "keep_auto": keep_aut_int,
@@ -633,6 +1017,29 @@ jobs:
           TZ_POSIX=$(printf '%s' "$PLAN_JSON" | jq -r '.tz_posix')
           IMG_FMT=$(printf '%s' "$PLAN_JSON" | jq -r '.img_fmt')
           VARIANTS=$(printf '%s' "$PLAN_JSON" | jq -r '.variants')
+          if [ "$VARIANTS" = "CANCEL_PRO" ]; then
+            echo "::notice::仅选择了 Pro 规格且 Pro 插件列表为空，已按规则取消 Pro 版编译。"
+            echo "### ⏭️ 已取消 Pro 版编译（Pro 插件列表为空）" >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "should_build=false"
+              echo "build_only=false"
+              echo "update_release_only=false"
+              echo "sync_release_status=false"
+              echo "should_record=false"
+              echo "record_check_to_release=N"
+              echo "resolved_ver=skipped"
+              echo "artifact_ver=skipped"
+              echo "tyfza1_short=skipped"
+              echo "bundle_short=skipped"
+              echo 'build_matrix_json={"include":[]}'
+              echo 'build_config_json={}'
+              echo 'release_meta_json={}'
+              echo 'check_report_json={}'
+              echo "enable_dl_cache=N"
+              echo "enable_ccache=N"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           EDITION_LABEL=$(printf '%s' "$PLAN_JSON" | jq -r '.edition_label')
           VARIANTS_SLUG=$(printf '%s' "$PLAN_JSON" | jq -r '.variants_slug')
           NEED_PRO=$(printf '%s' "$PLAN_JSON" | jq -r '.need_pro')
@@ -642,7 +1049,7 @@ jobs:
           PRO_MODULES_JSON=$(printf '%s' "$PLAN_JSON" | jq -c '.pro_modules')
           EXTRA_PRO_MODULES_JSON=$(printf '%s' "$PLAN_JSON" | jq -c '.extra_pro_modules')
           ENABLE_BBR=$(printf '%s' "$PLAN_JSON" | jq -r '.enable_bbr')
-          ENABLE_ARGON=$(printf '%s' "$PLAN_JSON" | jq -r '.enable_argon')
+          ENABLE_THEME=$(printf '%s' "$PLAN_JSON" | jq -r '.enable_theme')
           NEED_NIKKI=$(printf '%s' "$PLAN_JSON" | jq -r '.need_nikki')
           NEED_NIKKI_STD=$(printf '%s' "$PLAN_JSON" | jq -r '.need_nikki_std')
           NEED_RTP=$(printf '%s' "$PLAN_JSON" | jq -r '.need_rtp')
@@ -738,7 +1145,7 @@ jobs:
           API_OK=$(cat /tmp/upstream_probe/api_ok 2>/dev/null || echo "false")
           [ "$API_OK" = "true" ] || echo "::warning::查询历史 Releases API 失败，排程巡检将采防呆跳过！"
 
-          DECISION_JSON=$(python3 - "$EVENT_NAME" "${EVENT_SCHEDULE:-}" "$RUN_MODE_VAL" "$SKIP_IF_BUILT_TODAY" "$UPSTREAM_CHK" "$TRACK_PLG" "$CHECK_TIME_RAW" "$SCHED_MODE" "$SCHED_TIME_RAW" "$TZ_NAME" "$BRANCH_NAME" "$TRACK_SCOPE" "$UPSTREAM_FP" "/tmp/upstream_probe/releases.json" "$API_OK" "$UPSTREAM_PROBE_OK" "$UPSTREAM_PROBE_ERR" "$APPLIED_JITTER" "$PROBE_RETRIES" << 'PYEOF'
+          DECISION_JSON=$(python3 - "$EVENT_NAME" "${EVENT_SCHEDULE:-}" "$RUN_MODE_VAL" "$SKIP_IF_BUILT_TODAY" "$UPSTREAM_CHK" "$TRACK_PLG" "$CHECK_TIME_RAW" "$SCHED_MODE" "$SCHED_TIME_RAW" "$TZ_NAME" "$BRANCH_NAME" "$TRACK_SCOPE" "$UPSTREAM_FP" "/tmp/upstream_probe/releases.json" "$API_OK" "$UPSTREAM_PROBE_OK" "$UPSTREAM_PROBE_ERR" "$APPLIED_JITTER" "$PROBE_RETRIES" "$SILENT_IDLE_SKIP" "$TRIGGER_MODE_RAW" << 'PYEOF'
           from datetime import datetime, timedelta, timezone
           from zoneinfo import ZoneInfo
           import json
@@ -749,19 +1156,20 @@ jobs:
               event_name, event_schedule, run_mode, skip_if_built_today, up_chk, track_plg, check_time_raw,
               sched_mode_raw, sched_time_raw, tz_name, branch_name, track_scope,
               cur_fp, rel_path, api_ok, probe_ok, probe_err, applied_jitter, probe_retries,
-          ) = sys.argv[1:20]
+              silent_idle_skip, trigger_mode_raw,
+          ) = sys.argv[1:22]
 
           tz = ZoneInfo(tz_name)
           now_local = datetime.now(tz)
           WD_CN = {1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日"}
           WD_MAP = {
-              "1": 1, "mon": 1, "monday": 1,
-              "2": 2, "tue": 2, "tues": 2, "tuesday": 2,
-              "3": 3, "wed": 3, "wednesday": 3,
-              "4": 4, "thu": 4, "thur": 4, "thurs": 4, "thursday": 4,
-              "5": 5, "fri": 5, "friday": 5,
-              "6": 6, "sat": 6, "saturday": 6,
-              "7": 7, "0": 7, "sun": 7, "sunday": 7,
+              "1": 1, "mon": 1, "monday": 1, "周一": 1, "週一": 1, "一": 1,
+              "2": 2, "tue": 2, "tues": 2, "tuesday": 2, "周二": 2, "週二": 2, "二": 2,
+              "3": 3, "wed": 3, "wednesday": 3, "周三": 3, "週三": 3, "三": 3,
+              "4": 4, "thu": 4, "thur": 4, "thurs": 4, "thursday": 4, "周四": 4, "週四": 4, "四": 4,
+              "5": 5, "fri": 5, "friday": 5, "周五": 5, "週五": 5, "五": 5,
+              "6": 6, "sat": 6, "saturday": 6, "周六": 6, "週六": 6, "六": 6,
+              "7": 7, "0": 7, "sun": 7, "sunday": 7, "周日": 7, "週日": 7, "周天": 7, "日": 7,
           }
 
           def parse_hhmm(raw: str, label: str):
@@ -807,14 +1215,19 @@ jobs:
               sched_kind = "monthly"
               sched_monthdays = [1, 11, 21]
               sched_rule_cn = f"每月 3 次（每月 1、11、21 日 {sch_str}）"
-          elif sm_norm.startswith("weekly_") or sm_norm.startswith("weekly:"):
+          elif sm_norm.startswith("weekly_") or sm_norm.startswith("weekly:") or all(t in WD_MAP for t in [x for x in re.split(r'[,，+/]+', sm_norm) if x]):
               sched_kind = "weekly"
-              body_part = sm_norm.split(":", 1)[1] if ":" in sm_norm else sm_norm[len("weekly_"):]
-              toks = [t for t in re.split(r'[,+/]+', body_part) if t]
+              if sm_norm.startswith("weekly:"):
+                  body_part = sm_norm.split(":", 1)[1]
+              elif sm_norm.startswith("weekly_"):
+                  body_part = sm_norm[len("weekly_"):]
+              else:
+                  body_part = sm_norm
+              toks = [t for t in re.split(r'[,，+/]+', body_part) if t]
               wds = set()
               for t in toks:
                   if t not in WD_MAP:
-                      print(f"::error::SCHEDULE_MODE='{sched_mode_raw}' 包含无效星期值 '{t}'（支持 1~7 或 mon~sun）！", file=sys.stderr)
+                      print(f"::error::SCHEDULE_MODE='{sched_mode_raw}' 包含无效星期值 '{t}'（支持 1~7 / mon~sun / 周一~周日）！", file=sys.stderr)
                       sys.exit(1)
                   wds.add(WD_MAP[t])
               if not wds:
@@ -1135,10 +1548,10 @@ jobs:
                   else:
                       res = {
                           "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
-                          "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 未达排程日跳过",
+                          "trigger": "编译检查判定 (schedule)", "result_badge": ("⏭️ 非排程日静默跳过" if silent_idle_skip == "Y" else "⏭️ 未达排程日跳过"),
                           "reason": f"今日 ({local_date} {WD_CN[logical_dt.isoweekday()]}) 未达编译检查日（当前规则：{sched_rule_cn}）",
                           "sched_marker": "", "up_check_marker": "", "sc_check_marker": local_date,
-                          "sync_release_status": "true",
+                          "sync_release_status": ("false" if silent_idle_skip == "Y" else "true"),
                       }
               else:
                   # slot == "both"（每日巡检与编译检查设为同一时间）
@@ -1194,10 +1607,10 @@ jobs:
                   else:
                       res = {
                           "should_build": "false", "build_kind": "auto", "task_type": "编译检查",
-                          "trigger": "编译检查判定 (schedule)", "result_badge": "⏭️ 未达排程日跳过",
+                          "trigger": "编译检查判定 (schedule)", "result_badge": ("⏭️ 非排程日静默跳过" if silent_idle_skip == "Y" else "⏭️ 未达排程日跳过"),
                           "reason": f"今日 ({local_date} {WD_CN[logical_dt.isoweekday()]}) 未达编译检查日（当前规则：{sched_rule_cn}）且已关闭上游巡检",
                           "sched_marker": "", "up_check_marker": "", "sc_check_marker": local_date,
-                          "sync_release_status": "true",
+                          "sync_release_status": ("false" if silent_idle_skip == "Y" else "true"),
                       }
           else:
               if run_mode == "check_only":
@@ -1308,15 +1721,16 @@ jobs:
             --arg tz_name "$TZ_NAME" --arg tz_posix "$TZ_POSIX" \
             --arg need_pro "$NEED_PRO" --arg en_std_plg "$EN_STD_PLG" --arg en_pro_plg "$EN_PRO_PLG" \
             --argjson std_modules "$STD_MODULES_JSON" --argjson pro_modules "$PRO_MODULES_JSON" --argjson extra_pro_modules "$EXTRA_PRO_MODULES_JSON" \
-            --arg enable_bbr "$ENABLE_BBR" --arg enable_argon "$ENABLE_ARGON" \
+            --arg enable_bbr "$ENABLE_BBR" --arg enable_theme "$ENABLE_THEME" \
             --arg need_nikki "$NEED_NIKKI" --arg need_nikki_std "$NEED_NIKKI_STD" --arg need_rtp "$NEED_RTP" --arg need_rtp_std "$NEED_RTP_STD" \
             --arg exclude_yq "$EXCLUDE_YQ" --arg has_pro_plugins "$HAS_PRO_PLUGINS" \
             --arg img_fmt "$IMG_FMT" --arg include_metadata "$INC_META" \
-            --arg enable_ccache "$EN_CCACHE" --arg ccache_max_size "$CCACHE_LIMIT" --arg upx_compress "$EN_UPX" --arg sqfs_blk "$SQFS_BLK" --arg mihomo_mode "$MIHOMO_MODE" \
+            --arg enable_dl_cache "$EN_DL_CACHE" --arg enable_ccache "$EN_CCACHE" --arg ccache_max_size "$CCACHE_LIMIT" --arg upx_compress "$EN_UPX" --arg sqfs_blk "$SQFS_BLK" --arg mihomo_mode "$MIHOMO_MODE" \
             --arg rust_toolchain_ver "$RUST_VER" \
             --arg run_checks "$EN_CHECKS" --arg run_pe_deep "$EN_PE_DEEP" \
             --arg include_apk "$INC_APK" --arg include_source "$INC_SRC" \
             --arg build_only "$BUILD_ONLY_FLAG" --arg build_start_time "$BUILD_START_TIME" \
+            --arg release_cdn_url "${RELEASE_CDN_URL}" --arg release_mirror_url "${RELEASE_MIRROR_URL}" \
             --argjson keep_manual "$KEEP_MAN_INT" --argjson keep_auto "$KEEP_AUT_INT" \
             '{
               repo_url: $repo_url, branch_name: $branch_name,
@@ -1329,15 +1743,16 @@ jobs:
               country_code: $country_code, country_label: $country_label, tz_name: $tz_name, tz_posix: $tz_posix,
               need_pro: $need_pro, en_std_plg: $en_std_plg, en_pro_plg: $en_pro_plg,
               std_modules: $std_modules, pro_modules: $pro_modules, extra_pro_modules: $extra_pro_modules,
-              enable_bbr: $enable_bbr, enable_argon: $enable_argon,
+              enable_bbr: $enable_bbr, enable_theme: $enable_theme,
               need_nikki: $need_nikki, need_nikki_std: $need_nikki_std, need_rtp2httpd: $need_rtp, need_rtp2httpd_std: $need_rtp_std,
               exclude_yq: $exclude_yq, has_pro_plugins: $has_pro_plugins,
               img_fmt: $img_fmt, include_metadata: $include_metadata,
-              enable_ccache: $enable_ccache, ccache_max_size: $ccache_max_size, upx_compress: $upx_compress, sqfs_blk: $sqfs_blk, mihomo_mode: $mihomo_mode,
+              enable_dl_cache: $enable_dl_cache, enable_ccache: $enable_ccache, ccache_max_size: $ccache_max_size, upx_compress: $upx_compress, sqfs_blk: $sqfs_blk, mihomo_mode: $mihomo_mode,
               rust_toolchain_ver: $rust_toolchain_ver,
               run_checks: $run_checks, run_pe_deep: $run_pe_deep,
               include_apk: $include_apk, include_source: $include_source,
               build_only: $build_only, build_start_time: $build_start_time,
+              release_cdn_url: $release_cdn_url, release_mirror_url: $release_mirror_url,
               keep_manual: $keep_manual, keep_auto: $keep_auto
             }')
 
@@ -1372,6 +1787,7 @@ jobs:
             }')
 
           echo "================================================================="
+          echo "总控模式 : BUILD_TRIGGER_MODE=${TRIGGER_MODE_RAW} | 非排程日静默=${SILENT_IDLE_SKIP}"
           echo "排程判定 : ${SHOULD_BUILD} | ${TRIGGER_LABEL} | ${RESULT_BADGE} | ${CHANGE_REASON}"
           echo "排程规则 : SCHEDULE_MODE=${SCHED_MODE_NORM} (${SCHED_RULE_CN}) | 定时=${SCHED_TIME_NORM} (UTC ${SCHED_UTC_CRON}) | 巡检=${UPSTREAM_CHK} @ ${CHECK_TIME_NORM} (UTC ${CHECK_UTC_CRON})"
           echo "下次执行 : 巡检=${NEXT_CHECK_TIME} | 定时编译=${NEXT_SCHED_TIME}"
@@ -1479,7 +1895,7 @@ jobs:
               "LAN_IP_VAL": "lan_ip", "HOSTNAME_VAL": "hostname", "LOGIN_USER_VAL": "login_user",
               "COUNTRY_VAL": "country_code", "TZ_NAME": "tz_name", "TZ_POSIX": "tz_posix",
               "NEED_PRO": "need_pro", "EN_STD_PLG": "en_std_plg", "EN_PRO_PLG": "en_pro_plg",
-              "ENABLE_BBR": "enable_bbr", "ENABLE_ARGON": "enable_argon",
+              "ENABLE_BBR": "enable_bbr", "ENABLE_THEME": "enable_theme",
               "NEED_NIKKI": "need_nikki", "NEED_NIKKI_STD": "need_nikki_std",
               "NEED_RTP2HTTPD": "need_rtp2httpd", "NEED_RTP2HTTPD_STD": "need_rtp2httpd_std", "EXCLUDE_YQ": "exclude_yq",
               "IMG_FMT_MODE": "img_fmt", "INCLUDE_METADATA_VAL": "include_metadata",
@@ -1511,24 +1927,33 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as of:
               of.write(f"variants_slug={cfg.get('variants_slug', 'Std-Pro')}\n")
               of.write(f"mod_hash={mod_hash}\n")
+              of.write(f"enable_dl_cache={cfg.get('enable_dl_cache', 'Y')}\n")
               of.write(f"enable_ccache={cfg.get('enable_ccache', 'Y')}\n")
           PYEOF
           source /tmp/mod_plan/env.sh
 
-          # 精准释放磁盘空间并配置 4G Swap（保留 Rustup / HostedToolCache 常用工具链）
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL
-          sudo docker system prune -af || true
-          if [ -f /swapfile ]; then
-            sudo swapoff /swapfile 2>/dev/null || true
-            sudo rm -f /swapfile
-          fi
-          if (sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none) &&              sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile; then
-            echo "[OK] 已启用 4G Swap (/swapfile)"
+          # 精准释放磁盘空间（低优先级 I/O 逐目录清理，保留 Rustup）+ Swap 总量幂等检测（已有 ≥2.5GiB 直接复用，避免慢盘重写卡顿）
+          for _cd in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/share/swift /usr/local/.ghcup /opt/hostedtoolcache/CodeQL; do
+            [ -e "$_cd" ] && ionice -c 3 nice -n 19 sudo rm -rf "$_cd" 2>/dev/null || true
+          done
+          SWAP_BYTES=$(swapon --show=SIZE --bytes --noheadings 2>/dev/null | awk '{s+=$1} END{printf "%.0f", s+0}')
+          if [ "${SWAP_BYTES:-0}" -ge 2684354560 ]; then
+            echo "[OK] 系统已启用充足 Swap ($((SWAP_BYTES / 1048576)) MiB >= 2560 MiB)，无需重建 /swapfile"
           else
-            sudo rm -f /swapfile 2>/dev/null || true
-            echo "::warning::配置 /swapfile 失败，将继续使用系统现有内存与 Swap"
+            SWAP_PATH="/swapfile"
+            if [ -d /mnt ] && [ -w /mnt ]; then
+              MNT_AVAIL_KB=$(df -Pk /mnt 2>/dev/null | awk 'NR==2{print $4}' || echo 0)
+              [ "${MNT_AVAIL_KB:-0}" -ge 6291456 ] && SWAP_PATH="/mnt/swapfile"
+            fi
+            [ -f "$SWAP_PATH" ] && sudo swapoff "$SWAP_PATH" 2>/dev/null || true
+            sudo rm -f "$SWAP_PATH" 2>/dev/null || true
+            if (timeout -k 10 30 sudo fallocate -l 4G "$SWAP_PATH" 2>/dev/null || timeout -k 10 60 ionice -c 3 sudo dd if=/dev/zero of="$SWAP_PATH" bs=4M count=1024 status=none) && \
+               sudo chmod 600 "$SWAP_PATH" && sudo mkswap "$SWAP_PATH" >/dev/null && sudo swapon "$SWAP_PATH"; then
+              echo "[OK] 已启用 4G Swap (${SWAP_PATH})"
+            else
+              sudo rm -f "$SWAP_PATH" 2>/dev/null || true
+              echo "::warning::配置 ${SWAP_PATH} 失败，将继续使用系统现有内存与 Swap"
+            fi
           fi
 
           # 全局防卡死保护：禁止 git 交互提示，强制低速断开与硬超时，杜绝后台任务静默挂死
@@ -1577,15 +2002,24 @@ jobs:
           if [ "$NEED_RTP2HTTPD" = "true" ]; then
             (
               set -euo pipefail
-              echo "[RTP] 开始克隆 rtp2httpd..."
+              echo "[RTP] 开始克隆 rtp2httpd 最新主干..."
               rm -rf /tmp/rtp2httpd
+              RTP_OK=0
               for attempt in 1 2 3; do
-                if timeout 120 git "${GIT_NET_OPTS[@]}" clone --depth 1 --single-branch https://github.com/stackia/rtp2httpd.git /tmp/rtp2httpd </dev/null; then
-                  echo "[RTP] 克隆完成"
-                  exit 0
+                if timeout 120 git "${GIT_NET_OPTS[@]}" clone --depth 1 --single-branch https://github.com/stackia/rtp2httpd.git /tmp/rtp2httpd </dev/null                    && find /tmp/rtp2httpd -maxdepth 3 -name Makefile | grep -q .; then
+                  echo "[RTP] 最新主干克隆与结构校验完成"
+                  RTP_OK=1; break
                 fi
-                rm -rf /tmp/rtp2httpd; [ "$attempt" -eq 3 ] && exit 1; sleep $((attempt * 4))
+                rm -rf /tmp/rtp2httpd; [ "$attempt" -lt 3 ] && sleep $((attempt * 4))
               done
+              if [ "$RTP_OK" -ne 1 ]; then
+                echo "::warning::[RTP] 最新主干克隆异常，自动回退至最新稳定 Release Tag..." >&2
+                RTP_TAG=$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 30                   -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GH_TOKEN"                   https://api.github.com/repos/stackia/rtp2httpd/releases/latest 2>/dev/null | jq -r '.tag_name // empty' || true)
+                [ -n "$RTP_TAG" ] || { echo "::error::[RTP] 无法获取回退稳定 Release Tag！" >&2; exit 1; }
+                timeout 120 git "${GIT_NET_OPTS[@]}" clone --depth 1 --branch "$RTP_TAG" --single-branch https://github.com/stackia/rtp2httpd.git /tmp/rtp2httpd </dev/null
+                find /tmp/rtp2httpd -maxdepth 3 -name Makefile | grep -q . || { echo "::error::[RTP] 回退版本 ${RTP_TAG} 仍缺少有效 Makefile！" >&2; exit 1; }
+                echo "[RTP] 已成功回退至稳定版本 ${RTP_TAG}"
+              fi
             ) >/tmp/init_logs/rtp.log 2>&1 </dev/null &
             PID_RTP=$!
           fi
@@ -1630,11 +2064,38 @@ jobs:
                 RP=$(printf '%s\n' "$HTML" | grep -oE "/vernesong/mihomo/releases/download/Prerelease-Alpha/mihomo-linux-${MIHOMO_ARCH}-(go[0-9]+-)?alpha-smart-[a-zA-Z0-9._-]+\.gz" | awk 'NR==1' || true)
                 [ -n "$RP" ] && SMART_URL="https://github.com${RP}"
               fi
-              [ -n "$SMART_URL" ] && [ "$SMART_URL" != "null" ] || { echo "::error::未找到符合的 alpha-smart arm64 核心下载地址（已拒绝降级为非 Smart 核心）！"; exit 1; }
-              echo "[MIHOMO] 下载核心: ${SMART_URL}"
-              "${CURL_SAFE[@]}" -o /tmp/mihomo-smart.gz "$SMART_URL"
-              gzip -d -f /tmp/mihomo-smart.gz
-              [ -s /tmp/mihomo-smart ] && file /tmp/mihomo-smart | grep -qiE "ELF.*(${ELF_REGEX})" || { echo "::error::mihomo arm64 核心校验失败！"; exit 1; }
+              download_and_verify_mihomo() {
+                local url="$1"
+                rm -f /tmp/mihomo-smart.gz /tmp/mihomo-smart.try
+                "${CURL_SAFE[@]}" -o /tmp/mihomo-smart.gz "$url" || return 1
+                gzip -d -c /tmp/mihomo-smart.gz > /tmp/mihomo-smart.try 2>/dev/null || return 1
+                rm -f /tmp/mihomo-smart.gz
+                if [ -s /tmp/mihomo-smart.try ] && file /tmp/mihomo-smart.try | grep -qiE "ELF.*(${ELF_REGEX})"; then
+                  mv -f /tmp/mihomo-smart.try /tmp/mihomo-smart
+                  return 0
+                fi
+                rm -f /tmp/mihomo-smart.try
+                return 1
+              }
+              MIHOMO_OK=0
+              if [ -n "$SMART_URL" ] && [ "$SMART_URL" != "null" ]; then
+                echo "[MIHOMO] 优先下载最新核心: ${SMART_URL}"
+                if download_and_verify_mihomo "$SMART_URL"; then
+                  MIHOMO_OK=1
+                fi
+              fi
+              if [ "$MIHOMO_OK" -ne 1 ]; then
+                echo "::warning::[MIHOMO] 最新 alpha-smart 下载或 ELF 校验异常，启动历史稳定 alpha-smart 回退检索..." >&2
+                FALLBACK_URLS=$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 30                   -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GH_TOKEN"                   "https://api.github.com/repos/vernesong/mihomo/releases?per_page=15" 2>/dev/null                   | jq -r --arg arch "$MIHOMO_ARCH" '.[] | .assets[]? | select(.name | test("^mihomo-linux-" + $arch + "-(go[0-9]+-)?alpha-smart-[a-zA-Z0-9._-]+\.gz$")) | .browser_download_url'                   | awk '!seen[$0]++' || true)
+                while IFS= read -r fb_url; do
+                  [ -n "$fb_url" ] && [ "$fb_url" != "$SMART_URL" ] || continue
+                  if download_and_verify_mihomo "$fb_url"; then
+                    echo "[MIHOMO] 已成功回退至历史可用 alpha-smart 核心: ${fb_url}"
+                    MIHOMO_OK=1; break
+                  fi
+                done <<< "$FALLBACK_URLS"
+              fi
+              [ "$MIHOMO_OK" -eq 1 ] || { echo "::error::最新与历史回退均未取得有效 alpha-smart arm64 核心（已拒绝降级为非 Smart 核心）！"; exit 1; }
               chmod 0755 /tmp/mihomo-smart
               echo "[MIHOMO] 下载与 ELF 校验完成"
             ) >/tmp/init_logs/mihomo.log 2>&1 </dev/null &
@@ -1718,6 +2179,7 @@ jobs:
             -o Acquire::http::Timeout=30
             -o Acquire::https::Timeout=30
             -o Dpkg::Use-Pty=0
+            -o DPkg::Lock::Timeout=120
             -o Dpkg::Options::=--force-confdef
             -o Dpkg::Options::=--force-confold
           )
@@ -1725,13 +2187,13 @@ jobs:
           for apt_try in 1 2 3; do
             echo "  - APT 第 ${apt_try}/3 轮开始 ($(date +%H:%M:%S))..."
             # 先按 build-release.yml 原样（保留 recommends）安装官方核心依赖，避免 --no-install-recommends 漏装 FIT/DTB/签名组件
-            if timeout 120 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -q "${APT_OPTS[@]}" update </dev/null && \
-               timeout 300 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -q "${APT_OPTS[@]}" install -y --fix-missing \
+            if timeout -k 10 120 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get -q "${APT_OPTS[@]}" update </dev/null && \
+               timeout -k 10 300 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get -q "${APT_OPTS[@]}" install -y --fix-missing \
                  build-essential busybox clang-18 llvm-18 lld-18 flex bison gawk \
                  gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync unzip \
                  zlib1g-dev file wget curl device-tree-compiler u-boot-tools swig \
                  libelf-dev python3-pyelftools python3-dev libfuse-dev pkgconf </dev/null && \
-               timeout 240 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -q "${APT_OPTS[@]}" install -y --no-install-recommends --fix-missing \
+               timeout -k 10 240 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get -q "${APT_OPTS[@]}" install -y --no-install-recommends --fix-missing \
                  autoconf automake autopoint binutils bzip2 ccache cmake cpio \
                  g++-multilib gcc-multilib gperf help2man intltool libdw-dev libglib2.0-dev \
                  libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libpython3-dev libreadline-dev \
@@ -1744,6 +2206,11 @@ jobs:
             fi
             echo "::warning::APT 安装遇上游镜像异常或超时 (第 ${apt_try}/3 次)，清理锁与残档后等待 $((apt_try * 8)) 秒重试..."
             sudo dpkg --configure -a </dev/null || true
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -qq -f install -y </dev/null || true
+            if [ "$apt_try" -eq 2 ]; then
+              echo "::warning::APT 连续两次失败，第 3 轮切换回退至 Ubuntu 官方经典源 (archive.ubuntu.com)..."
+              sudo find /etc/apt/sources.list /etc/apt/sources.list.d -type f \( -name "*.list" -o -name "*.sources" \) -exec sed -i -E 's|https?://[a-z0-9.-]*azure\.archive\.ubuntu\.com/ubuntu|http://archive.ubuntu.com/ubuntu|g' {} + 2>/dev/null || true
+            fi
             sleep $((apt_try * 8))
           done
           [ "$APT_OK" -eq 1 ] || { echo "::error::APT 依赖安装连续 3 次失败，请稍后重试！"; exit 1; }
@@ -1752,8 +2219,8 @@ jobs:
 
           # 带心跳与实时日志输出的后台任务等待器，彻底杜绝无输出黑盒卡死
           wait_worker() {
-            local pid="$1" label="$2" logf="$3" max_wait="${4:-600}"
-            local elapsed=0 rc=0
+            local pid="$1" label="$2" logf="$3" max_wait="${4:-600}" on_fail="${5:-fail}"
+            local elapsed=0 rc=0 pstat=""
             echo ">>> 等待后台任务完成: ${label}..."
             while kill -0 "$pid" 2>/dev/null; do
               pstat=$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)
@@ -1761,12 +2228,16 @@ jobs:
                 break
               fi
               if [ "$elapsed" -ge "$max_wait" ]; then
-                echo "::error::后台任务 '${label}' 超过 ${max_wait} 秒仍未完成，已强制终止！"
                 kill_tree "$pid" TERM
                 sleep 2
                 kill_tree "$pid" KILL
                 echo "===== ${label} 日志内容 ====="
                 cat "$logf" 2>/dev/null || true
+                if [ "$on_fail" = "warn" ]; then
+                  echo "::warning::后台任务 '${label}' 超过 ${max_wait} 秒已安全跳过（非阻断）"
+                  return 0
+                fi
+                echo "::error::后台任务 '${label}' 超过 ${max_wait} 秒仍未完成，已强制终止！"
                 exit 1
               fi
               sleep 5
@@ -1779,6 +2250,10 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               echo "===== ${label} 失败日志 (exit ${rc}) ====="
               cat "$logf" 2>/dev/null || true
+              if [ "$on_fail" = "warn" ]; then
+                echo "::warning::${label} 执行异常 (exit ${rc})，已安全跳过（非阻断）"
+                return 0
+              fi
               echo "::error::${label} 执行失败 (exit ${rc})！"
               exit 1
             fi
@@ -2065,8 +2540,11 @@ jobs:
             run_py_check scripts/test_sysupgrade_board.py
           fi
 
-      - name: 3. 缓存下载套件 (Cache dl)
-        uses: actions/cache@v4
+      - name: 3. 缓存下载套件 (Cache dl · Node 24 固定 SHA)
+        if: steps.init.outputs.enable_dl_cache == 'Y'
+        timeout-minutes: 10
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tyfza1/sources/openwrt/dl
           key: tyfza1-dl-${{ steps.init.outputs.variants_slug }}-${{ steps.init.outputs.mod_hash }}-${{ hashFiles('tyfza1/port/sources.lock.json', 'tyfza1/configs/feeds.conf', 'tyfza1/configs/*config*', 'tyfza1/port/configs/*config*') }}
@@ -2077,13 +2555,28 @@ jobs:
 
       - name: 4. 缓存 ccache 编译中间件 (Cache ccache · 限额提速)
         if: steps.init.outputs.enable_ccache == 'Y'
-        uses: actions/cache@v4
+        timeout-minutes: 10
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tyfza1/sources/openwrt/.ccache
           key: tyfza1-ccache-${{ needs.prepare.outputs.tyfza1_short }}-${{ steps.init.outputs.mod_hash }}
           restore-keys: |
             tyfza1-ccache-${{ needs.prepare.outputs.tyfza1_short }}-
             tyfza1-ccache-
+
+      - name: 4B. 缓存 OMCI Rust Cargo 依赖索引与 Crates (防 crates.io 超时并提速)
+        timeout-minutes: 8
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: tyfza1-cargo-${{ hashFiles('tyfza1/**/Cargo.lock') }}
+          restore-keys: |
+            tyfza1-cargo-
 
       - name: 5. 预置本地插件包、保护白名单并写入固件预设 (Stage Local Packages & Presets)
         timeout-minutes: 15
@@ -2324,32 +2817,128 @@ jobs:
             echo "[OK] 已准备并规范化 ${RTP_DST}/rtp2httpd 与 ${RTP_DST}/luci-app-rtp2httpd"
           fi
 
-          # 3) 检测上游 build.sh 是否原生托管 luci-theme-argon（避免提前写入普通目录导致 managed symlink 报错）
+          # 3) 准备定制主题 luci-theme-maofan（源自 huladabang/luci-theme-maofan，多包 monorepo）
           UPSTREAM_MANAGED_ARGON="false"
-          if grep -rq 'luci-theme-argon' ../../port/ 2>/dev/null; then
-            UPSTREAM_MANAGED_ARGON="true"
-            if [ -e package/luci-theme-argon ] && [ ! -L package/luci-theme-argon ]; then
-              rm -rf package/luci-theme-argon
-            fi
-            echo "[OK] 检测到上游 port/scripts/build.sh 原生托管 luci-theme-argon（自动拉取并创建受管符号链接），保持原样"
-          elif [ "$ENABLE_ARGON" = "Y" ]; then
-            if [ -z "$(find -L feeds package -maxdepth 5 -type d -name 'luci-theme-argon' -print -quit 2>/dev/null)" ]; then
-              echo "[INFO] 上游未托管 luci-theme-argon，自动兜底拉取官方 jerrykuku/luci-theme-argon..."
-              rm -rf package/luci-theme-argon
+          if [ "$ENABLE_THEME" = "Y" ]; then
+            if [ -z "$(find -L feeds package -maxdepth 5 -type d -name 'luci-theme-maofan' -print -quit 2>/dev/null)" ]; then
+              echo "[INFO] 拉取定制主题 huladabang/luci-theme-maofan（多包 monorepo）..."
+              rm -rf /tmp/maofan_src
               for attempt in 1 2 3; do
-                if timeout 120 git "${GIT_NET_OPTS[@]}" clone --depth 1 --single-branch https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon </dev/null; then
+                if timeout 180 git "${GIT_NET_OPTS[@]}" clone --depth 1 --single-branch https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan_src </dev/null; then
                   break
                 fi
-                rm -rf package/luci-theme-argon
-                [ "$attempt" -eq 3 ] && { echo "::error::拉取 luci-theme-argon 失败！"; exit 1; }
+                rm -rf /tmp/maofan_src
+                [ "$attempt" -eq 3 ] && { echo "::error::拉取 luci-theme-maofan 失败！"; exit 1; }
                 sleep $((attempt * 4))
               done
-              rm -rf package/luci-theme-argon/.git
-              normalize_local_makefile package/luci-theme-argon/Makefile
-              echo "[OK] 已安装并规范化 package/luci-theme-argon"
+              rm -rf /tmp/maofan_src/.git
+              # 该仓库为多包结构：packages/{luci-theme-maofan,luci-app-maofan,maofan-data,maofan-stun}
+              _maofan_pkgs="/tmp/maofan_src/packages"
+              [ -d "$_maofan_pkgs" ] || _maofan_pkgs="/tmp/maofan_src"
+              rm -rf package/maofan && mkdir -p package/maofan
+              for sub in luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
+                if [ -d "$_maofan_pkgs/$sub" ]; then
+                  cp -rf "$_maofan_pkgs/$sub" "package/maofan/$sub"
+                  [ -f "package/maofan/$sub/Makefile" ] && normalize_local_makefile "package/maofan/$sub/Makefile"
+                else
+                  echo "::error::maofan 仓库中未找到套件目录: $sub（仓库结构可能已变更）"; exit 1
+                fi
+              done
+              echo "[OK] 已安装 maofan 套件: luci-theme-maofan / luci-app-maofan / maofan-data / maofan-stun"
             fi
           fi
           echo "UPSTREAM_MANAGED_ARGON=${UPSTREAM_MANAGED_ARGON}" >> "$GITHUB_ENV"
+
+          # 3B) 准备定制插件 honk 的面板与核心（源自 kenzok8/small，仅 Std 编译时落盘 package/）
+          if python3 -c "import json,sys; m=json.load(open('/tmp/mod_plan/std_modules.json',encoding='utf-8')); want={'luci-app-honk','honk'}; sys.exit(0 if any((x.get('pkg') in want) and not x.get('neg') for x in m) else 1)"; then
+            rm -rf /tmp/kenzok8_small
+            for attempt in 1 2 3; do
+              if timeout 240 git "${GIT_NET_OPTS[@]}" clone --depth 1 --single-branch https://github.com/kenzok8/small.git /tmp/kenzok8_small </dev/null; then
+                break
+              fi
+              rm -rf /tmp/kenzok8_small
+              [ "$attempt" -eq 3 ] && { echo "::error::拉取 kenzok8/small 仓库失败！"; exit 1; }
+              sleep $((attempt * 4))
+            done
+            rm -rf /tmp/kenzok8_small/.git
+            for sub in luci-app-honk honk; do
+              _src=""
+              for cand in "/tmp/kenzok8_small/$sub" "/tmp/kenzok8_small/package/$sub"; do
+                [ -d "$cand" ] && { _src="$cand"; break; }
+              done
+              if [ -z "$_src" ]; then
+                _found="$(find /tmp/kenzok8_small -maxdepth 5 -type d -name "$sub" -print -quit 2>/dev/null || true)"
+                [ -n "$_found" ] && _src="$_found"
+              fi
+              if [ -z "$_src" ]; then
+                echo "::error::kenzok8/small 中未找到套件目录: $sub（请确认该仓库确实包含此包）"; exit 1
+              fi
+              rm -rf "package/$sub"
+              cp -rf "$_src" "package/$sub"
+              [ -f "package/$sub/Makefile" ] && normalize_local_makefile "package/$sub/Makefile"
+            done
+            echo "[OK] 已准备并规范化 kenzok8/small 定制套件: honk"
+          fi
+
+          # 3C) 准备定制插件 lucky 的面板与核心（源自 gdy666/luci-app-lucky，仓库根目录含 lucky/ 与 luci-app-lucky/）
+          if python3 -c "import json,sys; m=json.load(open('/tmp/mod_plan/std_modules.json',encoding='utf-8')); want={'luci-app-lucky','lucky'}; sys.exit(0 if any((x.get('pkg') in want) and not x.get('neg') for x in m) else 1)"; then
+            rm -rf /tmp/lucky_src
+            for attempt in 1 2 3; do
+              if timeout 180 git "${GIT_NET_OPTS[@]}" clone --depth 1 --single-branch https://github.com/gdy666/luci-app-lucky.git /tmp/lucky_src </dev/null; then
+                break
+              fi
+              rm -rf /tmp/lucky_src
+              [ "$attempt" -eq 3 ] && { echo "::error::拉取 gdy666/luci-app-lucky 仓库失败！"; exit 1; }
+              sleep $((attempt * 4))
+            done
+            rm -rf /tmp/lucky_src/.git
+            for sub in lucky luci-app-lucky; do
+              _src=""
+              for cand in "/tmp/lucky_src/$sub" "/tmp/lucky_src/package/$sub"; do
+                [ -d "$cand" ] && { _src="$cand"; break; }
+              done
+              if [ -z "$_src" ]; then
+                _found="$(find /tmp/lucky_src -maxdepth 4 -type d -name "$sub" -print -quit 2>/dev/null || true)"
+                [ -n "$_found" ] && _src="$_found"
+              fi
+              if [ -z "$_src" ]; then
+                echo "::error::gdy666/luci-app-lucky 中未找到套件目录: $sub（请确认该仓库确实包含此包）"; exit 1
+              fi
+              rm -rf "package/$sub"
+              cp -rf "$_src" "package/$sub"
+              [ -f "package/$sub/Makefile" ] && normalize_local_makefile "package/$sub/Makefile"
+            done
+            echo "[OK] 已准备并规范化 gdy666/luci-app-lucky 定制套件: lucky / luci-app-lucky"
+          fi
+
+          # 3D) 准备 unishare 的面板与核心（源自 kenzok8/small-package；仓库很大，用稀疏检出仅取所需子目录）
+          if python3 -c "import json,sys; m=json.load(open('/tmp/mod_plan/std_modules.json',encoding='utf-8')); want={'luci-app-unishare','unishare'}; sys.exit(0 if any((x.get('pkg') in want) and not x.get('neg') for x in m) else 1)"; then
+            rm -rf /tmp/unishare_src
+            for attempt in 1 2 3; do
+              if timeout 300 git "${GIT_NET_OPTS[@]}" clone --filter=blob:none --sparse --depth 1 --single-branch https://github.com/kenzok8/small-package.git /tmp/unishare_src </dev/null; then
+                break
+              fi
+              rm -rf /tmp/unishare_src
+              [ "$attempt" -eq 3 ] && { echo "::error::拉取 kenzok8/small-package 仓库失败！"; exit 1; }
+              sleep $((attempt * 4))
+            done
+            # 仅检出 unishare / luci-app-unishare 两个子目录
+            if ! git -C /tmp/unishare_src sparse-checkout set unishare luci-app-unishare 2>/dev/null; then
+              echo "[WARN] 稀疏检出失败，回退为完整检出"
+              ( cd /tmp/unishare_src && git checkout -- . ) 2>/dev/null || true
+            fi
+            rm -rf /tmp/unishare_src/.git
+            for sub in unishare luci-app-unishare; do
+              if [ -d "/tmp/unishare_src/$sub" ]; then
+                rm -rf "package/$sub"
+                cp -rf "/tmp/unishare_src/$sub" "package/$sub"
+                [ -f "package/$sub/Makefile" ] && normalize_local_makefile "package/$sub/Makefile"
+              else
+                echo "::error::kenzok8/small-package 中未找到套件目录: $sub（请确认该仓库确实包含此包）"; exit 1
+              fi
+            done
+            echo "[OK] 已准备并规范化 kenzok8/small-package 定制套件: unishare / luci-app-unishare"
+          fi
 
           # 4) 准备 EXTRA_PRO_MODULES 中的第三方 Git 仓库插件（暂存至 /tmp/staged_pro_pkgs，Pro 编译前再落盘）
           if [ "$NEED_PRO" = "true" ] && [ "$EN_PRO_PLG" = "Y" ]; then
@@ -2441,7 +3030,22 @@ jobs:
           # 5) 写入网络、主机名、账密 SHA-512 哈希、默认 Argon 主题、时区、国家代码与 BBR 预设
           #    （统一通过独立 files/etc/uci-defaults/99-z-custom-preset 与 CONFIG_TARGET_PREINIT_IP 生效，绝不修改上游 tracked 源码树）
 
-          EFFECTIVE_LOGIN_PASS="${SECRET_LOGIN_PASS:-${LOGIN_PASS-}}"
+          CFG10_PASS="$(python3 - << 'PYPASS' 2>/dev/null || true
+          import os, re
+          for ln in os.environ.get("CONFIG_10_OTHER", "").splitlines():
+              s = ln.strip()
+              if not s or s.startswith("#") or re.match(r"^[Nn][\s_\-|]+", s):
+                  continue
+              m = re.match(r"^[Yy][\s_\-|]+(.*)$", s)
+              s = m.group(1).strip() if m else s
+              mk = re.match(r"^LOGIN_PASS\s*[:=]\s*(.*)$", s)
+              if mk:
+                  v = re.split(r"\s+#", mk.group(1), 1)[0].strip().strip("\x27\x22")
+                  print(v)
+                  break
+          PYPASS
+          )"
+          EFFECTIVE_LOGIN_PASS="${SECRET_LOGIN_PASS:-${LOGIN_PASS:-${CFG10_PASS}}}"
           LOGIN_PASS_HASH=""
           HAS_CUSTOM_PASS="no"
           if [ -n "$EFFECTIVE_LOGIN_PASS" ]; then
@@ -2459,18 +3063,317 @@ jobs:
           echo "HAS_CUSTOM_PASS=${HAS_CUSTOM_PASS}" >> "$GITHUB_ENV"
 
           mkdir -p files/etc/uci-defaults
-          if [ "$ENABLE_BBR" = "Y" ]; then
-            mkdir -p files/etc/sysctl.d
-            echo "net.ipv4.tcp_congestion_control=bbr" > files/etc/sysctl.d/99-turboacc-bbr.conf
+          # 注入原生 LuCI2 拥塞控制管理面板（网络 -> 拥塞控制；兼容 OpenWrt/ImmortalWrt 24 & 25，支持实时状态查看与 BBR/CUBIC 切换）
+          TCP_CC_DEFAULT="cubic"; [ "$ENABLE_BBR" = "Y" ] && TCP_CC_DEFAULT="bbr"
+          mkdir -p files/etc/config files/etc/sysctl.d files/usr/sbin files/etc/init.d files/etc/rc.d \
+            files/www/luci-static/resources/view files/usr/share/luci/menu.d files/usr/share/rpcd/acl.d
+          # 自定义设备端 apk 软件源（覆盖上游默认源）
+          mkdir -p files/etc/apk/repositories.d
+          cat > files/etc/apk/repositories.d/distfeeds.list << 'APKREPOEOF'
+          https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/base/packages.adb
+          https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/luci/packages.adb
+          https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/packages/packages.adb
+          https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/routing/packages.adb
+          https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/telephony/packages.adb
+          APKREPOEOF
+
+          # NTFS3 中文自动挂载热插拔脚本（rw,relatime,uid=65534,gid=65534,force,iocharset=utf8）
+          mkdir -p files/etc/hotplug.d/block
+          cat > files/etc/hotplug.d/block/30-ntfs3-cn << 'NTFS3EOF'
+          #!/bin/sh
+          # PonWRT-TYFZA1 final 定制：NTFS 盘自动以中文友好参数挂载
+          [ "$ACTION" = "add" ] || exit 0
+          case "$DEVTYPE" in
+            partition|disk) ;;
+            *) exit 0 ;;
+          esac
+          [ -n "$DEVNAME" ] || exit 0
+          (
+            DEV="/dev/$DEVNAME"
+            for _ in 1 2 3 4 5 6; do
+              [ -b "$DEV" ] && break
+              sleep 1
+            done
+            [ -b "$DEV" ] || exit 0
+            FSTYPE="$(blkid -o value -s TYPE "$DEV" 2>/dev/null)"
+            case "$FSTYPE" in
+              ntfs|ntfs3) ;;
+              *) exit 0 ;;
+            esac
+            LABEL="$(blkid -o value -s LABEL "$DEV" 2>/dev/null)"
+            [ -n "$LABEL" ] || LABEL="${DEVNAME##*/}"
+            MNT="/mnt/$LABEL"
+            mkdir -p "$MNT"
+            OPTS="rw,relatime,uid=65534,gid=65534,force,iocharset=utf8"
+            if mountpoint -q "$MNT"; then
+              mount -o "remount,$OPTS" "$MNT" 2>/dev/null || true
+            else
+              mount -t ntfs3 -o "$OPTS" "$DEV" "$MNT" 2>/dev/null || true
+            fi
+          ) &
+          NTFS3EOF
+          chmod 0755 files/etc/hotplug.d/block/30-ntfs3-cn
+
+          rm -f files/etc/sysctl.d/99-turboacc-bbr.conf files/etc/sysctl.d/99-bbr.conf files/etc/sysctl.d/99-accel-bbr.conf
+          cat > files/etc/config/tcp_cc << TCPCCCFGEOF
+          config tcp_cc 'main'
+            option algorithm '${TCP_CC_DEFAULT}'
+          TCPCCCFGEOF
+          printf 'net.ipv4.tcp_congestion_control=%s\n' "${TCP_CC_DEFAULT}" > files/etc/sysctl.d/99-z-tcp-cc.conf
+          cat > files/usr/sbin/tcp-cc-apply << 'TCPCCAPPLYEOF'
+          #!/bin/sh
+          # OpenWrt / ImmortalWrt 24/25 通用 TCP 拥塞控制应用脚本（BBR / CUBIC）
+          LOCK_DIR="/var/run/tcp_cc_apply.lock"
+          if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+            OLD_PID="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+            if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+              exit 0
+            fi
+            rm -rf "$LOCK_DIR"
+            mkdir "$LOCK_DIR" 2>/dev/null || exit 0
           fi
+          echo "$$" > "${LOCK_DIR}/pid" 2>/dev/null || true
+          trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+
+          ALGO="$(uci -q get tcp_cc.main.algorithm 2>/dev/null || echo cubic)"
+          case "$ALGO" in
+            bbr|cubic) ;;
+            *) ALGO="cubic" ;;
+          esac
+
+          if [ "$ALGO" = "bbr" ]; then
+            if ! grep -qw 'bbr' /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+              modprobe tcp_bbr 2>/dev/null || insmod tcp_bbr 2>/dev/null || true
+            fi
+            if ! grep -qw 'bbr' /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+              ALGO="cubic"
+              CUR_UCI="$(uci -q get tcp_cc.main.algorithm 2>/dev/null || true)"
+              if [ "$CUR_UCI" != "cubic" ]; then
+                uci -q set tcp_cc.main.algorithm='cubic'
+                uci -q commit tcp_cc
+              fi
+            fi
+          fi
+
+          rm -f /etc/sysctl.d/99-turboacc-bbr.conf /etc/sysctl.d/99-bbr.conf /etc/sysctl.d/99-accel-bbr.conf
+          mkdir -p /etc/sysctl.d
+          TARGET_LINE="net.ipv4.tcp_congestion_control=${ALGO}"
+          CONF_FILE="/etc/sysctl.d/99-z-tcp-cc.conf"
+          if [ ! -f "$CONF_FILE" ] || [ "$(cat "$CONF_FILE" 2>/dev/null)" != "$TARGET_LINE" ]; then
+            printf '%s\n' "$TARGET_LINE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+          fi
+
+          CUR_KERN="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true)"
+          if [ "$CUR_KERN" != "$ALGO" ]; then
+            if [ -w /proc/sys/net/ipv4/tcp_congestion_control ]; then
+              printf '%s\n' "$ALGO" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || sysctl -w "$TARGET_LINE" >/dev/null 2>&1 || true
+            else
+              sysctl -w "$TARGET_LINE" >/dev/null 2>&1 || true
+            fi
+          fi
+
+          # 若与 MTK 闭源 accel_switch 互斥框架共存，自动保持双向状态一致（零环路防冲突）
+          if [ "${TCP_CC_SYNC_FROM:-}" != "accel_switch" ] && [ -f /etc/config/accel_switch ] && [ -x /usr/sbin/accel-switch-apply ]; then
+            ACCEL_MODE="$(uci -q get accel_switch.main.mode 2>/dev/null || true)"
+            if [ "$ALGO" = "bbr" ] && [ "$ACCEL_MODE" != "bbr" ]; then
+              uci -q set accel_switch.main.mode='bbr'
+              uci -q commit accel_switch
+              TCP_CC_SYNC_FROM=tcp_cc /usr/sbin/accel-switch-apply >/dev/null 2>&1 || true
+            elif [ "$ALGO" = "cubic" ] && [ "$ACCEL_MODE" = "bbr" ]; then
+              uci -q set accel_switch.main.mode='off'
+              uci -q commit accel_switch
+              TCP_CC_SYNC_FROM=tcp_cc /usr/sbin/accel-switch-apply >/dev/null 2>&1 || true
+            fi
+          fi
+          exit 0
+          TCPCCAPPLYEOF
+          chmod 0755 files/usr/sbin/tcp-cc-apply
+          cat > files/etc/init.d/tcp_cc << 'TCPCCINITEOF'
+          #!/bin/sh /etc/rc.common
+          USE_PROCD=1
+          START=98
+          STOP=10
+
+          start_service() {
+            /usr/sbin/tcp-cc-apply
+          }
+
+          reload_service() {
+            /usr/sbin/tcp-cc-apply
+          }
+
+          service_triggers() {
+            procd_add_reload_trigger "tcp_cc"
+          }
+          TCPCCINITEOF
+          chmod 0755 files/etc/init.d/tcp_cc
+          ln -sf ../init.d/tcp_cc files/etc/rc.d/S98tcp_cc
+          cat > files/usr/share/luci/menu.d/luci-app-tcp-cc.json << 'TCPCCMENUEOF'
+          {
+            "admin/network/tcp_cc": {
+              "title": "拥塞控制",
+              "order": 66,
+              "action": {
+                "type": "view",
+                "path": "tcp_cc"
+              },
+              "depends": {
+                "acl": [ "luci-app-tcp-cc" ],
+                "uci": { "tcp_cc": true }
+              }
+            }
+          }
+          TCPCCMENUEOF
+          cat > files/usr/share/rpcd/acl.d/luci-app-tcp-cc.json << 'TCPCCACLEOF'
+          {
+            "luci-app-tcp-cc": {
+              "description": "Grant UCI and live kernel congestion control access for TCP Congestion Control switch",
+              "read": {
+                "uci": [ "tcp_cc", "accel_switch" ],
+                "file": {
+                  "/proc/sys/net/ipv4/tcp_congestion_control": [ "read" ],
+                  "/proc/sys/net/ipv4/tcp_available_congestion_control": [ "read" ],
+                  "/proc/sys/net/core/default_qdisc": [ "read" ]
+                }
+              },
+              "write": {
+                "uci": [ "tcp_cc" ],
+                "file": {
+                  "/usr/sbin/tcp-cc-apply": [ "exec" ]
+                }
+              }
+            }
+          }
+          TCPCCACLEOF
+          cat > files/www/luci-static/resources/view/tcp_cc.js << 'TCPCCJSEOF'
+          'use strict';
+          'require view';
+          'require form';
+          'require uci';
+          'require fs';
+          'require poll';
+
+          return view.extend({
+            statusEls: null,
+
+            load: function() {
+              return Promise.all([
+                uci.load('tcp_cc'),
+                L.resolveDefault(uci.load('accel_switch'), null),
+                L.resolveDefault(fs.trimmed('/proc/sys/net/ipv4/tcp_congestion_control'), 'unknown'),
+                L.resolveDefault(fs.trimmed('/proc/sys/net/ipv4/tcp_available_congestion_control'), ''),
+                L.resolveDefault(fs.trimmed('/proc/sys/net/core/default_qdisc'), 'unknown')
+              ]);
+            },
+
+            updateStatusDom: function(curCC, availCC, qdisc) {
+              if (!this.statusEls) return;
+              var cc = (curCC || 'unknown').trim();
+              var av = (availCC || '').trim();
+              var qd = (qdisc || 'unknown').trim();
+              var hasBbr = /\bbbr\b/.test(av);
+              var curEl = this.statusEls.cur;
+              curEl.textContent = cc.toUpperCase();
+              if (cc === 'bbr') {
+                curEl.style.color = '#16a34a';
+              } else if (cc === 'cubic') {
+                curEl.style.color = '#2563eb';
+              } else {
+                curEl.style.color = '';
+              }
+              this.statusEls.avail.textContent = (av || _('未知')) + (hasBbr ? ' (' + _('已支持 BBR') + ')' : ' (' + _('未检测到 tcp_bbr 模块') + ')');
+              this.statusEls.qdisc.textContent = qd;
+            },
+
+            refreshStatus: function() {
+              var self = this;
+              return Promise.all([
+                L.resolveDefault(fs.trimmed('/proc/sys/net/ipv4/tcp_congestion_control'), 'unknown'),
+                L.resolveDefault(fs.trimmed('/proc/sys/net/ipv4/tcp_available_congestion_control'), ''),
+                L.resolveDefault(fs.trimmed('/proc/sys/net/core/default_qdisc'), 'unknown')
+              ]).then(function(res) {
+                self.updateStatusDom(res[0], res[1], res[2]);
+              });
+            },
+
+            render: function(data) {
+              var hasAccelSwitch = !!data[1];
+              var curCC = data[2] || 'unknown';
+              var availCC = data[3] || '';
+              var qdisc = data[4] || 'unknown';
+              var hasBbr = /\bbbr\b/.test(availCC);
+
+              var curVal = E('strong', { 'style': 'font-size:1.05em;' }, '');
+              var availVal = E('span', {}, '');
+              var qdiscVal = E('span', {}, '');
+              this.statusEls = { cur: curVal, avail: availVal, qdisc: qdiscVal };
+              this.updateStatusDom(curCC, availCC, qdisc);
+
+              var statusSection = E('div', { 'class': 'cbi-section' }, [
+                E('h3', {}, _('当前运行状态')),
+                E('div', { 'class': 'table' }, [
+                  E('div', { 'class': 'tr' }, [
+                    E('div', { 'class': 'td left', 'width': '33%' }, _('当前生效拥塞控制方案')),
+                    E('div', { 'class': 'td left' }, [ curVal ])
+                  ]),
+                  E('div', { 'class': 'tr' }, [
+                    E('div', { 'class': 'td left', 'width': '33%' }, _('内核可用拥塞控制算法')),
+                    E('div', { 'class': 'td left' }, [ availVal ])
+                  ]),
+                  E('div', { 'class': 'tr' }, [
+                    E('div', { 'class': 'td left', 'width': '33%' }, _('默认队列调度器 (qdisc)')),
+                    E('div', { 'class': 'td left' }, [ qdiscVal ])
+                  ])
+                ])
+              ]);
+
+              var descr = _('查看当前 Linux 内核实时生效的 TCP 拥塞控制算法，并可在 BBR 与 CUBIC 之间一键即时切换（无需重启，配置自动持久化并兼容 sysupgrade 升级保留）。');
+              if (hasAccelSwitch) {
+                descr += ' ' + _('已检测到 MTK 互斥加速面板：切换至 BBR 将自动同步关闭 MTK HNAT 以防冲突；切回 CUBIC 时若原为 BBR 模式将同步置为关闭加速。');
+              }
+
+              var m = new form.Map('tcp_cc', _('拥塞控制'), descr);
+              var s = m.section(form.NamedSection, 'main', 'tcp_cc', _('拥塞控制方案切换'));
+              s.anonymous = false;
+              s.addremove = false;
+
+              var o = s.option(form.ListValue, 'algorithm', _('目标拥塞控制方案'));
+              o.value('bbr', hasBbr ? _('BBR — 弱网 / 跨境高吞吐低延迟推荐') : _('BBR — 当前内核未检测到 tcp_bbr 模块，启用将自动回退 CUBIC'));
+              o.value('cubic', _('CUBIC — Linux 默认标准稳定方案'));
+              o.default = hasBbr ? 'bbr' : 'cubic';
+              o.rmempty = false;
+
+              var self = this;
+              poll.add(L.bind(this.refreshStatus, this), 5);
+              return m.render().then(function(mapEl) {
+                var firstSec = mapEl.querySelector('.cbi-section');
+                if (firstSec && firstSec.parentNode) {
+                  firstSec.parentNode.insertBefore(statusSection, firstSec);
+                } else {
+                  mapEl.appendChild(statusSection);
+                }
+                return mapEl;
+              });
+            },
+
+            handleSaveApply: function(ev, mode) {
+              var self = this;
+              return this.super('handleSaveApply', [ev, mode]).then(function() {
+                return L.resolveDefault(fs.exec('/usr/sbin/tcp-cc-apply', []), null);
+              }).then(function() {
+                return self.refreshStatus();
+              });
+            }
+          });
+          TCPCCJSEOF
 
           TZ_NAME_SQ="${TZ_NAME//\'/\'\\\'\'}"
           TZ_POSIX_SQ="${TZ_POSIX//\'/\'\\\'\'}"
           {
             echo '#!/bin/sh'
-            printf "LAN_IP='%s'\nHOSTNAME_VAL='%s'\nLOGIN_USER='%s'\nLOGIN_PASS_HASH='%s'\nHAS_CUSTOM_PASS='%s'\nCOUNTRY_CODE='%s'\nTZ_NAME='%s'\nTZ_POSIX='%s'\nENABLE_ARGON='%s'\n" \
+            printf "LAN_IP='%s'\nHOSTNAME_VAL='%s'\nLOGIN_USER='%s'\nLOGIN_PASS_HASH='%s'\nHAS_CUSTOM_PASS='%s'\nCOUNTRY_CODE='%s'\nTZ_NAME='%s'\nTZ_POSIX='%s'\nENABLE_THEME='%s'\n" \
               "${LAN_IP_VAL}" "${HOSTNAME_VAL}" "${LOGIN_USER_VAL}" "${LOGIN_PASS_HASH}" "${HAS_CUSTOM_PASS}" \
-              "${COUNTRY_VAL}" "${TZ_NAME_SQ}" "${TZ_POSIX_SQ}" "${ENABLE_ARGON}"
+              "${COUNTRY_VAL}" "${TZ_NAME_SQ}" "${TZ_POSIX_SQ}" "${ENABLE_THEME}"
             cat << 'UCIEOF'
           if [ -n "${LAN_IP}" ]; then
             uci set network.lan.ipaddr="${LAN_IP}"
@@ -2488,8 +3391,8 @@ jobs:
 
           if [ -f /etc/config/luci ]; then
             uci set luci.main.lang='zh_cn'
-            if [ "${ENABLE_ARGON}" = "Y" ] && [ -d /www/luci-static/argon ]; then
-              uci set luci.main.mediaurlbase='/luci-static/argon'
+            if [ "${ENABLE_THEME}" = "Y" ] && [ -d /www/luci-static/maofan ]; then
+              uci set luci.main.mediaurlbase='/luci-static/maofan'
             fi
             uci commit luci
           fi
@@ -2554,6 +3457,15 @@ jobs:
           for f in /etc/apk/repositories.d/distfeeds.list /etc/opkg/distfeeds.conf; do
             [ -f "$f" ] && sed -i '/\/nikki\//d; /\/video\//d' "$f"
           done
+          if [ -f /etc/config/ucitrack ]; then
+            if ! grep -q "config tcp_cc" /etc/config/ucitrack; then
+              uci -q set ucitrack.tcp_cc='tcp_cc'
+              uci -q set ucitrack.tcp_cc.init='tcp_cc'
+              uci -q commit ucitrack
+            fi
+          fi
+          [ -x /etc/init.d/tcp_cc ] && /etc/init.d/tcp_cc enable >/dev/null 2>&1 || true
+          [ -x /usr/sbin/tcp-cc-apply ] && /usr/sbin/tcp-cc-apply >/dev/null 2>&1 || true
           exit 0
           UCIEOF
           } > files/etc/uci-defaults/99-z-custom-preset
@@ -2581,7 +3493,20 @@ jobs:
           TYFZA1_ROOT="$PWD"
           OWRT_DIR="$TYFZA1_ROOT/sources/openwrt"
           OUT_DIR="$GITHUB_WORKSPACE/collected_firmware"
-          mkdir -p "$OUT_DIR" "$TYFZA1_ROOT/artifacts/configs"
+          mkdir -p "$OUT_DIR" "$TYFZA1_ROOT/artifacts/configs" /tmp/build_logs
+          STEP_TRACE_LOG="/tmp/build_logs/step-summary.log"
+          : > "$STEP_TRACE_LOG"
+          CURRENT_PHASE="init"
+          log_phase() {
+            CURRENT_PHASE="$1"
+            printf '[%s] [PHASE] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$STEP_TRACE_LOG"
+          }
+          on_step_exit() {
+            local rc=$?
+            printf '[%s] [EXIT] rc=%s phase=%s\n' "$(date +%H:%M:%S)" "$rc" "${CURRENT_PHASE:-unknown}" >> "$STEP_TRACE_LOG"
+          }
+          trap on_step_exit EXIT
+          log_phase "start (TYFZA1 / ${VARIANTS} / ${IMG_FMT_MODE:-all})" 
 
           BUILD_JOBS=$(nproc)
           RETRY_JOBS=$(( BUILD_JOBS > 2 ? BUILD_JOBS - 2 : 2 ))
@@ -2668,6 +3593,7 @@ jobs:
               if [ "${ENABLE_CCACHE:-Y}" = "Y" ]; then
                 echo "CONFIG_DEVEL=y"
                 echo "CONFIG_CCACHE=y"
+                echo "CONFIG_CCACHE_DIR="${OWRT_DIR}/.ccache""
               else
                 echo "# CONFIG_CCACHE is not set"
               fi
@@ -2702,7 +3628,7 @@ jobs:
               return txt
 
           lines = []
-          has_argon = False
+          has_maofan = False
           active_pos = set()
           active_neg = set()
 
@@ -2712,21 +3638,21 @@ jobs:
                   cfg_text = drop_pkg(cfg_text, pkg)
                   if m.get("neg"):
                       active_neg.add(pkg)
-                      if pkg not in ("luci-theme-argon", "luci-theme-bootstrap"):
+                      if pkg not in ("luci-theme-maofan", "luci-theme-bootstrap"):
                           lines.append(f"# CONFIG_PACKAGE_{pkg} is not set")
                   else:
                       active_pos.add(pkg)
-                      if pkg == "luci-theme-argon":
-                          has_argon = True
+                      if pkg == "luci-theme-maofan":
+                          has_maofan = True
                       elif pkg != "luci-theme-bootstrap":
                           lines.append(f"CONFIG_PACKAGE_{pkg}=y")
 
-          for theme_pkg in ("luci-theme-argon", "luci-theme-bootstrap"):
+          for theme_pkg in ("luci-theme-maofan", "luci-theme-bootstrap", "luci-theme-argon"):
               cfg_text = drop_pkg(cfg_text, theme_pkg)
-          if has_argon:
-              lines.extend(["CONFIG_PACKAGE_luci-theme-argon=y", "# CONFIG_PACKAGE_luci-theme-bootstrap is not set"])
+          if has_maofan:
+              lines.extend(["CONFIG_PACKAGE_luci-theme-maofan=y", "# CONFIG_PACKAGE_luci-theme-bootstrap is not set", "# CONFIG_PACKAGE_luci-theme-argon is not set"])
           else:
-              lines.extend(["CONFIG_PACKAGE_luci-theme-bootstrap=y", "# CONFIG_PACKAGE_luci-theme-argon is not set"])
+              lines.extend(["CONFIG_PACKAGE_luci-theme-bootstrap=y", "# CONFIG_PACKAGE_luci-theme-maofan is not set"])
 
           if edition == "Pro" and en_pro == "Y":
               for m in pro_mods:
@@ -2778,6 +3704,10 @@ jobs:
           if "dnsmasq-full" in active_pos:
               cfg_text = drop_pkg(cfg_text, "dnsmasq")
               lines.append("# CONFIG_PACKAGE_dnsmasq is not set")
+          if "eudev" in active_pos or re.search(r'^CONFIG_PACKAGE_eudev=y$', cfg_text, flags=re.M):
+              cfg_text = drop_pkg(cfg_text, "libudev-zero")
+              lines = [ln for ln in lines if ln != "CONFIG_PACKAGE_libudev-zero=y"]
+              lines.append("# CONFIG_PACKAGE_libudev-zero is not set")
 
           # 全版本（Std 与 Pro，含 STD_PLUGINS_ENABLED=N 场景）强制内置 coreutils-stty（支持 -coreutils-stty 显式排除）
           # 自动去重（处理上游基础配置或模块清单已含此包的情况）并规避 BusyBox custom stty 文件冲突
@@ -2840,8 +3770,18 @@ jobs:
                   lines.append(f"CONFIG_PACKAGE_{dep}=y")
                   print(f"  [自动依赖] 为本地套件追加上游 Feed 依赖: CONFIG_PACKAGE_{dep}=y")
 
-          cfg_text = cfg_text.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
-          open(out_cfg, "w", encoding="utf-8").write(cfg_text)
+          merged_lines = cfg_text.rstrip("\n").splitlines() + lines
+          pkg_pat = re.compile(r'^(?:#\s*)?(CONFIG_PACKAGE_[a-zA-Z0-9._+-]+)(?:=|\s+is not set$)')
+          last_idx = {}
+          for idx, ln in enumerate(merged_lines):
+              mm = pkg_pat.match(ln)
+              if mm:
+                  last_idx[mm.group(1)] = idx
+          deduped = [
+              ln for idx, ln in enumerate(merged_lines)
+              if not (mm := pkg_pat.match(ln)) or last_idx[mm.group(1)] == idx
+          ]
+          open(out_cfg, "w", encoding="utf-8").write("\n".join(deduped) + "\n")
           print(f"[OK][{edition}] 已基于上游基础配置生成 TYFZA1_CONFIG: {out_cfg} (新增/覆写 {len(lines)} 项)")
           PYEOF
           }
@@ -2977,6 +3917,9 @@ jobs:
           FOUND_ARTIFACTS_ALL=()
           STD_SYSUP_SIZE=0
           PRO_SYSUP_SIZE=0
+          STD_SQFS_BYTES=0
+          PRO_SQFS_BYTES=0
+          PRO_EXCEEDS_OEM="false"
           STD_SYSUP_SHA=""
           PRO_SYSUP_SHA=""
           PRO_EXPECT_EMBED_MIHOMO="false"
@@ -3011,6 +3954,7 @@ jobs:
               rm -rf "$OWRT_DIR"/build_dir/target-*/root* \
                 "$OWRT_DIR"/build_dir/target-*/linux-*/root* \
                 "$OWRT_DIR"/build_dir/target-*/linux-*/target-dir-* \
+                "$OWRT_DIR"/build_dir/target-*/linux-*/linux-*/usr/initramfs_data.cpio* \
                 "$OWRT_DIR"/build_dir/target-*/linux-*/tmp
             fi
 
@@ -3085,13 +4029,47 @@ jobs:
             # 编译后终审真实生效的 sources/openwrt/.config（确认 Std/Pro/Argon/Nikki/yq 全部正确落盘）
             audit_config_file "$EDITION"
 
-            # 输出 SquashFS 体积与 TYFZA1 OEM 33,648,640 bytes (32.09 MiB) 分区余量报告
+            # 分级硬件防砖门禁（适配 PonWRT-TYFZA1 v0.9.4-beta+ UBI 183~191 MiB 扩容机制）：
+            #   - Std 严格守 32.09 MiB (33,648,640 B) OEM 槽位红线，始终保证可原厂 Telnet 首刷与旧版过渡升级
+            #   - Pro <= 32.09 MiB: 全量输出 sysupgrade.bin + telnet-install.tar.gz
+            #   - 32.09 MiB < Pro <= 96.00 MiB (100,663,296 B): 自动切入 v0.9.4+ 扩容大镜像模式，放行 sysupgrade.bin 并禁发 Pro telnet-install.tar.gz 防原厂误刷
+            #   - Pro > 96.00 MiB: 安全红线硬阻断
+            SKIP_TELNET_CUR="false"
             SQFS_FILE=$(find "$OWRT_DIR/build_dir" -maxdepth 4 -type f -name '*squashfs-rootfs.squashfs' 2>/dev/null | awk 'NR==1' || true)
             if [ -n "$SQFS_FILE" ] && [ -f "$SQFS_FILE" ]; then
               SQFS_BYTES=$(stat -c%s "$SQFS_FILE")
               OEM_LIMIT=33648640
+              PRO_UBI_LIMIT=100663296
               REM_BYTES=$((OEM_LIMIT - SQFS_BYTES))
-              echo "[OK][${EDITION}] SquashFS 体积: ${SQFS_BYTES} B ($((SQFS_BYTES / 1048576)) MiB) / OEM 上限 ${OEM_LIMIT} B (32.09 MiB)，剩余余量: $((REM_BYTES / 1024)) KiB"
+              SQFS_MIB=$(awk -v b="$SQFS_BYTES" 'BEGIN{printf "%.2f", b/1048576}')
+              if [ "$EDITION" = "Std" ]; then
+                STD_SQFS_BYTES="$SQFS_BYTES"
+                if [ "$SQFS_BYTES" -gt "$OEM_LIMIT" ]; then
+                  echo "::error::[Std] SquashFS 体积超限！实际 ${SQFS_MIB} MiB (${SQFS_BYTES} B) > TYFZA1 OEM 上限 32.09 MiB (${OEM_LIMIT} B)，超出 $((-REM_BYTES / 1024)) KiB！Std 必须满足原厂首刷红线，请精简 Std 插件。" | tee -a "$STEP_TRACE_LOG"
+                  exit 1
+                fi
+                echo "[OK][Std] SquashFS OEM 硬件门禁通过: ${SQFS_MIB} MiB (${SQFS_BYTES} B) / OEM 上限 32.09 MiB (${OEM_LIMIT} B)，剩余余量: $((REM_BYTES / 1024)) KiB" | tee -a "$STEP_TRACE_LOG"
+              else
+                PRO_SQFS_BYTES="$SQFS_BYTES"
+                if [ "$SQFS_BYTES" -le "$OEM_LIMIT" ]; then
+                  echo "[OK][Pro] SquashFS OEM 硬件门禁通过: ${SQFS_MIB} MiB (${SQFS_BYTES} B) / OEM 上限 32.09 MiB (${OEM_LIMIT} B)，剩余余量: $((REM_BYTES / 1024)) KiB（支持原厂 Telnet 首刷与全版本升级）" | tee -a "$STEP_TRACE_LOG"
+                elif [ "$SQFS_BYTES" -le "$PRO_UBI_LIMIT" ]; then
+                  SKIP_TELNET_CUR="true"
+                  PRO_EXCEEDS_OEM="true"
+                  UBI_REM_MIB=$(awk -v l="$PRO_UBI_LIMIT" -v b="$SQFS_BYTES" 'BEGIN{printf "%.2f", (l-b)/1048576}')
+                  echo "::warning::[Pro] SquashFS 实际 ${SQFS_MIB} MiB > 原厂 OEM 32.09 MiB 槽位，已自动切入 PonWRT v0.9.4+ 扩容大镜像模式（安全上限 96.00 MiB，余量 ${UBI_REM_MIB} MiB）：放行 sysupgrade.bin 并自动禁发 Pro telnet-install.tar.gz 防止原厂槽位误刷！" | tee -a "$STEP_TRACE_LOG"
+                else
+                  echo "::error::[Pro] SquashFS 体积超安全天花板！实际 ${SQFS_MIB} MiB (${SQFS_BYTES} B) > 96.00 MiB (${PRO_UBI_LIMIT} B)！请精简插件或改用 external 核心模式。" | tee -a "$STEP_TRACE_LOG"
+                  exit 1
+                fi
+              fi
+            fi
+
+            # 输出 RootFS 前 15 大文件占用明细，便于随时审计固件空间分布
+            ROOT_DIR_TOP=$(find "$OWRT_DIR/build_dir" -maxdepth 2 -type d -name 'root-*' 2>/dev/null | awk 'NR==1' || true)
+            if [ -n "$ROOT_DIR_TOP" ] && [ -d "$ROOT_DIR_TOP" ]; then
+              echo "===== [${EDITION}] RootFS 前 15 大文件空间占用明细 =====" | tee -a "$STEP_TRACE_LOG"
+              find "$ROOT_DIR_TOP" -type f -exec du -k {} + 2>/dev/null | sort -rn | head -n 15 | awk -v p="$ROOT_DIR_TOP" '{sub(p, "", $2); printf "  %8.2f MiB  %s\n", $1/1024, $2}' | tee -a "$STEP_TRACE_LOG" || true
             fi
 
             # 编译后配置与 Rootfs 产物防静默覆盖审计（确认 build.sh 未冲掉已选插件与预置二进制）
@@ -3166,7 +4144,7 @@ jobs:
             IMG_VERSION=$(detect_img_version)
             PREFIX="tyfza1-rtl9617c-${IMG_VERSION}-${UPSTREAM_DATE}-${EDITION}"
 
-            # 归档核心刷机产物、校验二进制魔数（对齐 PonWrt-v13.yml）并按 BUILD_FORMAT / INCLUDE_METADATA 筛选
+            # 归档核心刷机产物、校验二进制魔数（对齐 PonWrt-v18.yml）并按 BUILD_FORMAT / INCLUDE_METADATA 筛选
             detect_magic_tag() {
               python3 - "$1" << 'PYEOF'
           import sys
@@ -3202,14 +4180,18 @@ jobs:
             echo "[OK] 归档: ${SYSUP_NAME} ($((SYSUP_BYTES / 1048576)) MiB · ${SYSUP_MAGIC} · sha256=${SYSUP_SHA:0:12})"
 
             if [ "${IMG_FMT_MODE:-all}" != "sysupgrade" ] && [ -s "$REL_STAGE/tyfza1-telnet-install.tar.gz" ]; then
-              TELNET_NAME="${PREFIX}-telnet-install.tar.gz"
-              gzip -t "$REL_STAGE/tyfza1-telnet-install.tar.gz" || { echo "::error::[${EDITION}] tyfza1-telnet-install.tar.gz 压缩包完整性校验失败！"; exit 1; }
-              cp -f "$REL_STAGE/tyfza1-telnet-install.tar.gz" "$OUT_DIR/$TELNET_NAME"
-              COLLECTED_FILES+=("$TELNET_NAME")
-              FOUND_ARTIFACTS_ALL+=("TELNET-INSTALL.TAR.GZ")
-              TELNET_BYTES=$(stat -c%s "$OUT_DIR/$TELNET_NAME")
-              TELNET_MAGIC=$(detect_magic_tag "$OUT_DIR/$TELNET_NAME")
-              echo "[OK] 归档: ${TELNET_NAME} ($((TELNET_BYTES / 1048576)) MiB · ${TELNET_MAGIC})"
+              if [ "$SKIP_TELNET_CUR" = "true" ]; then
+                echo "[SAFE-SKIP][${EDITION}] 因 SquashFS 超过 32.09 MiB OEM 槽位，已自动禁发 ${PREFIX}-telnet-install.tar.gz（请先刷入 Std 版或 >= v0.9.4-beta 过渡后再 sysupgrade 升级 Pro）" | tee -a "$STEP_TRACE_LOG"
+              else
+                TELNET_NAME="${PREFIX}-telnet-install.tar.gz"
+                gzip -t "$REL_STAGE/tyfza1-telnet-install.tar.gz" || { echo "::error::[${EDITION}] tyfza1-telnet-install.tar.gz 压缩包完整性校验失败！"; exit 1; }
+                cp -f "$REL_STAGE/tyfza1-telnet-install.tar.gz" "$OUT_DIR/$TELNET_NAME"
+                COLLECTED_FILES+=("$TELNET_NAME")
+                FOUND_ARTIFACTS_ALL+=("TELNET-INSTALL.TAR.GZ")
+                TELNET_BYTES=$(stat -c%s "$OUT_DIR/$TELNET_NAME")
+                TELNET_MAGIC=$(detect_magic_tag "$OUT_DIR/$TELNET_NAME")
+                echo "[OK] 归档: ${TELNET_NAME} ($((TELNET_BYTES / 1048576)) MiB · ${TELNET_MAGIC})"
+              fi
             fi
 
             if [ "${IMG_FMT_MODE:-all}" = "all" ] && [ "${INCLUDE_APK_VAL:-Y}" = "Y" ] && [ -s "$REL_STAGE/tyfza1-apk.tar.gz" ]; then
@@ -3238,7 +4220,7 @@ jobs:
             fi
 
             PASS_END=$(date +%s)
-            echo "[完成] ${EDITION} 耗时: $(( (PASS_END - PASS_START) / 60 )) 分 $(( (PASS_END - PASS_START) % 60 )) 秒"
+            echo "[完成] ${EDITION} 耗时: $(( (PASS_END - PASS_START) / 60 )) 分 $(( (PASS_END - PASS_START) % 60 )) 秒" | tee -a "$STEP_TRACE_LOG" 
             df -hT /
           done
 
@@ -3250,9 +4232,9 @@ jobs:
             echo "[OK] 归档源码包: ${SRC_TAR}"
           fi
 
+          log_phase "post-check-and-ccache-stats"
           if [ "${ENABLE_CCACHE:-Y}" = "Y" ]; then
-            echo "===== ccache 命中率统计 ====="
-            ccache -s || true
+            { echo "===== ccache 命中率统计 ====="; ccache -s || true; } | tee -a "$STEP_TRACE_LOG"
           fi
 
           # Pro 实装校验（扫描 Rootfs APK/OPKG 数据库与 Manifest，确认每个 Pro 模块均真正打包入镜像）
@@ -3371,15 +4353,20 @@ jobs:
             --arg rust_ver "${RUST_TOOLCHAIN_RESOLVED:-1.96.1}" \
             --arg has_custom_pass "${HAS_CUSTOM_PASS:-no}" \
             --arg post_checks_done "$POST_CHECKS_DONE" \
+            --arg pro_exceeds_oem "$PRO_EXCEEDS_OEM" \
             --argjson std_sysup_bytes "$STD_SYSUP_SIZE" \
             --argjson pro_sysup_bytes "$PRO_SYSUP_SIZE" \
+            --argjson std_sqfs_bytes "$STD_SQFS_BYTES" \
+            --argjson pro_sqfs_bytes "$PRO_SQFS_BYTES" \
             --argjson files "$FILES_JSON" --argjson actual_artifacts "$ARTS_JSON" \
             --argjson mod_audit "$AUDIT_MERGED_JSON" \
             '{
               img_version: $img_version, upstream_date: $upstream_date,
               upstream_commit_time: $upstream_commit_time, upstream_commit_hash: $upstream_commit_hash,
               rust_ver: $rust_ver, has_custom_pass: $has_custom_pass, post_checks_done: $post_checks_done,
+              pro_exceeds_oem: $pro_exceeds_oem,
               std_sysup_bytes: $std_sysup_bytes, pro_sysup_bytes: $pro_sysup_bytes,
+              std_sqfs_bytes: $std_sqfs_bytes, pro_sqfs_bytes: $pro_sqfs_bytes,
               files: $files, actual_artifacts: $actual_artifacts,
               built_std_pkgs: $mod_audit.built_std_pkgs,
               built_pro_pkgs: $mod_audit.built_pro_pkgs,
@@ -3404,19 +4391,29 @@ jobs:
         with:
           name: tyfza1-firmwares-${{ needs.prepare.outputs.tyfza1_short }}-${{ github.run_id }}
           path: collected_firmware/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
-      - name: 8. 上传编译日志与诊断配置 (Upload Build & Diagnostic Logs)
+      - name: 8a. 归集扁平化诊断日志包 (Stage Flat Diagnostic Bundle)
+        if: always()
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/diag_bundle
+          mkdir -p /tmp/diag_bundle/build_logs /tmp/diag_bundle/init_logs
+          cp -f tyfza1/artifacts/build-*.log /tmp/diag_bundle/build_logs/ 2>/dev/null || true
+          cp -f tyfza1/artifacts/configs/*.config /tmp/diag_bundle/build_logs/ 2>/dev/null || true
+          cp -f /tmp/build_logs/* /tmp/diag_bundle/build_logs/ 2>/dev/null || true
+          cp -f /tmp/init_logs/*.log /tmp/diag_bundle/init_logs/ 2>/dev/null || true
+
+      - name: 8b. 上传编译日志与诊断配置 (Upload Flat Build & Diagnostic Logs)
         if: always()
         timeout-minutes: 10
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: tyfza1-build-logs-${{ needs.prepare.outputs.tyfza1_short }}-${{ github.run_id }}
-          path: |
-            tyfza1/artifacts/build-*.log
-            tyfza1/artifacts/configs/*.config
-            /tmp/init_logs/*.log
+          path: /tmp/diag_bundle
           if-no-files-found: ignore
           retention-days: 3
 
@@ -3444,14 +4441,17 @@ jobs:
 
       - name: 验证产物完整性并生成发布说明 (Verify & Prepare Release Notes)
         id: prep_release
+        timeout-minutes: 5
         env:
+          REPO_FULL: ${{ github.repository }}
           RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           BUILD_CONFIG_JSON: ${{ needs.prepare.outputs.build_config_json }}
           RELEASE_META_JSON: ${{ needs.prepare.outputs.release_meta_json }}
         run: |
           set -euo pipefail
           TZ_NAME=$(printf '%s' "$BUILD_CONFIG_JSON" | jq -r '.tz_name // "Asia/Shanghai"')
-          RELEASE_TAG="TYFZA1-$(TZ="$TZ_NAME" date +'%Y.%m.%d-%H%M%S')-r${RUN_NUMBER}"
+          RELEASE_TAG="PonWRT-TYFZA1-$(TZ="$TZ_NAME" date +'%Y.%m.%d-%H%M%S')-r${RUN_NUMBER}a${RUN_ATTEMPT:-1}"
           FINISH_TIME=$(TZ="$TZ_NAME" date "+%Y年%m月%d日 %H时%M分")
 
           rm -rf release_assets
@@ -3485,16 +4485,27 @@ jobs:
           commit_hash = meta.get("upstream_commit_hash") or cfg["tyfza1_short"]
           edition_label = cfg.get("edition_label") or "+".join(cfg.get("variants", "Std Pro").split())
 
+          def _v18_norm_name(fn: str, os_prefix: str = "OpenWrt") -> str:
+              low = fn.lower()
+              if low in ("sha256sums.txt", "copying", "build-manifest.json") or low.startswith(("build-meta-", "profiles-", "ponwrt-tyfza1-source")):
+                  return fn
+              if fn.startswith(f"{os_prefix}-"):
+                  return fn
+              for p in ("ImmortalWrt-", "OpenWrt-", "immortalwrt-", "openwrt-"):
+                  if fn.startswith(p):
+                      return f"{os_prefix}-{fn[len(p):]}"
+              return f"{os_prefix}-{fn}"
           staged_files, hash_files = [], []
           for fn in meta.get("files", []):
               src = os.path.join(fw_root, fn)
               if not os.path.isfile(src) or os.path.getsize(src) == 0:
                   print(f"::error::预期产物文件遗失或损毁: {fn}", file=sys.stderr)
                   sys.exit(1)
-              shutil.copy2(src, os.path.join("release_assets", fn))
-              staged_files.append(fn)
-              if fn.lower().endswith((".bin", ".tar.gz")):
-                  hash_files.append(fn)
+              out_fn = _v18_norm_name(fn)
+              shutil.copy2(src, os.path.join("release_assets", out_fn))
+              staged_files.append(out_fn)
+              if out_fn.lower().endswith((".bin", ".tar.gz")):
+                  hash_files.append(out_fn)
 
           staged_files.sort()
           hash_files.sort()
@@ -3502,19 +4513,261 @@ jobs:
               print("::error::未收集到有效 TYFZA1 sysupgrade.bin 固件镜像！", file=sys.stderr)
               sys.exit(1)
 
-          sha_lines = []
-          for fn in hash_files:
-              h = hashlib.sha256()
-              with open(os.path.join("release_assets", fn), "rb") as f:
-                  for chunk in iter(lambda: f.read(1048576), b""):
-                      h.update(chunk)
-              sha_lines.append(f"{h.hexdigest()}  {fn}")
-          sha_content = "\n".join(sha_lines)
-          open(os.path.join("release_assets", "SHA256SUMS.txt"), "w", encoding="utf-8").write(sha_content + "\n")
+          import re
+          import urllib.parse
+          import zipfile
+
+          def _v18_fmt_size(nbytes: int) -> str:
+              if nbytes >= 1048576:
+                  return f"{nbytes / 1048576:.2f} MiB"
+              if nbytes >= 1024:
+                  return f"{nbytes / 1024:.1f} KiB"
+              return f"{nbytes} B"
+
+          def _v18_fmt_ext(fn: str) -> str:
+              low = fn.lower()
+              for suf, tag in (
+                  (".tar.gz", "TAR.GZ"), (".img.gz", "IMG.GZ"), (".bin", "BIN"),
+                  (".itb", "ITB"), (".ubi", "UBI"), (".fip", "FIP"),
+                  (".tar", "TAR"), (".img", "IMG"), (".zip", "ZIP"), (".txt", "TXT"),
+              ):
+                  if low.endswith(suf):
+                      return tag
+              ext = os.path.splitext(low)[1].lstrip(".").upper()
+              return ext or "FILE"
+
+          def _v18_fmt_branch(os_name: str, ver: str = "", extra_tag: str = "") -> str:
+              o = (os_name or "OpenWrt").strip()
+              v = (ver or "").strip()
+              for pref in ("openwrt-", "immortalwrt-", "OpenWrt-", "ImmortalWrt-", "OpenWrt ", "ImmortalWrt ", "v"):
+                  if v.startswith(pref) and len(v) > len(pref):
+                      v = v[len(pref):].strip()
+              base = f"{o} {v}".strip() if v else o
+              if extra_tag and extra_tag not in base:
+                  base = f"{base} ({extra_tag})"
+              return base
+
+          def _v18_detect_edition(fn: str) -> str:
+              low = fn.lower()
+              if re.search(r'(?:^|[-_.])orig(?:[-_.]|$)', low):
+                  return "Orig"
+              if re.search(r'(?:^|[-_.])pro(?:[-_.]|$)', low):
+                  return "Pro"
+              if re.search(r'(?:^|[-_.])std(?:[-_.]|$)', low):
+                  return "Std"
+              return ""
+
+          def _v18_classify_file(fn: str):
+              low = fn.lower()
+              ed = _v18_detect_edition(fn)
+              ed_suf = f" ({ed})" if ed else ""
+              ed_rank = {"Orig": 0, "Std": 1, "Pro": 2}.get(ed, 3)
+              fmt = _v18_fmt_ext(fn)
+              fmt_rank = {"BIN": 0, "ITB": 1, "UBI": 2, "IMG": 3, "IMG.GZ": 4, "TAR.GZ": 5, "FIP": 6}.get(fmt, 9)
+
+              # 底层引导程序 (BL2 Preloader / U-Boot / GPT)
+              if re.search(r'(?:^|[-_.])(preloader|bl2)(?:[-_.]|$)', low) and low.endswith((".bin", ".img", ".fip")):
+                  return ("bootloader", 0, fmt_rank, ed_rank, "预载入程序 BL2 Preloader")
+              if re.search(r'(?:bl31-uboot|u-boot|uboot)', low) and low.endswith((".fip", ".bin", ".img")):
+                  return ("bootloader", 1, fmt_rank, ed_rank, "主引导程序 U-Boot")
+              if re.search(r'(?:^|[-_.])gpt(?:[-_.]|$)', low) and low.endswith((".bin", ".img")):
+                  return ("bootloader", 2, fmt_rank, ed_rank, "分区表 GPT")
+
+              # 救砖恢复与刷机过渡 (Recovery / Kernel)
+              if "telnet-install" in low and low.endswith(".tar.gz"):
+                  return ("recovery", 0, fmt_rank, ed_rank, f"救砖/恢复 Recovery · Telnet首刷{ed_suf}")
+              if re.search(r'(?:initramfs|recovery|factory)', low) and low.endswith((".bin", ".itb", ".ubi", ".img", ".img.gz", ".tar")):
+                  return ("recovery", 0, fmt_rank, ed_rank, f"救砖/恢复 Recovery{ed_suf}")
+              if re.search(r'(?:^|[-_.])kernel(?:[-_.]|$)', low) and low.endswith((".bin", ".itb", ".img", ".uimage")):
+                  return ("recovery", 1, fmt_rank, ed_rank, f"刷机过渡 Kernel{ed_suf}")
+
+              # 完整刷机包 (Sysupgrade)
+              if "sysupgrade" in low and low.endswith((".bin", ".itb", ".ubi", ".img", ".img.gz", ".tar")):
+                  return ("sysupgrade", 0, fmt_rank, ed_rank, f"完整包 Sysupgrade{ed_suf}")
+              if low.endswith((".bin", ".itb", ".ubi", ".img", ".img.gz")) and not low.startswith(("profiles-", "build-meta-")):
+                  return ("sysupgrade", 1, fmt_rank, ed_rank, f"完整包 Sysupgrade{ed_suf}")
+
+              # 其他辅助文件 -> 自动归档至单一 Extras.zip
+              return ("extra", 0, 9, 9, "其他辅助文件")
+
+          def _v18_match_device(fn: str, dev_catalog: list, default_dev: str) -> tuple:
+              low = fn.lower()
+              best = None
+              for idx, (prof, disp) in enumerate(dev_catalog):
+                  p_low = (prof or "").lower()
+                  if not p_low:
+                      continue
+                  if p_low in low:
+                      if best is None or len(p_low) > best[0]:
+                          best = (len(p_low), idx, disp)
+              if best is not None:
+                  return (best[1], best[2])
+              return (len(dev_catalog) + 1, default_dev)
+
+          def _v18_dl_links(repo_full: str, tag: str, fn: str, cdn_url: str, mirror_url: str) -> str:
+              rel_url = f"https://github.com/{repo_full}/releases/download/{urllib.parse.quote(tag, safe='')}/{urllib.parse.quote(fn, safe='')}"
+              parts = [f"[Release]({rel_url})"]
+              c = (cdn_url or "").strip()
+              if c:
+                  parts.append(f"[CDN]({c.rstrip('/')}/{rel_url})")
+              m = (mirror_url or "").strip()
+              if m:
+                  parts.append(f"[Mirror]({m.rstrip('/')}/{rel_url})")
+              return " · ".join(parts)
+
+          def _v18_build_assets_and_tables(
+              assets_dir: str,
+              raw_files: list,
+              file_branch_map: dict,
+              dev_catalog: list,
+              default_dev: str,
+              default_branch: str,
+              extras_zip_name: str,
+              repo_full: str,
+              release_tag: str,
+              cdn_url: str,
+              mirror_url: str,
+          ):
+              buckets = {"sysupgrade": [], "recovery": [], "bootloader": [], "extra": []}
+              for fn in sorted(set(raw_files)):
+                  if fn.lower() == "sha256sums.txt":
+                      continue
+                  fp = os.path.join(assets_dir, fn)
+                  if not os.path.isfile(fp):
+                      continue
+                  cat, sub_rank, fmt_rank, ed_rank, type_lbl = _v18_classify_file(fn)
+                  dev_ord, dev_disp = _v18_match_device(fn, dev_catalog, default_dev)
+                  br_disp = file_branch_map.get(fn) or default_branch
+                  buckets[cat].append({
+                      "fn": fn,
+                      "dev_ord": dev_ord,
+                      "dev": dev_disp,
+                      "branch": br_disp,
+                      "fmt": _v18_fmt_ext(fn),
+                      "type": type_lbl,
+                      "size": os.path.getsize(fp),
+                      "sort_key": (dev_ord, sub_rank, fmt_rank, ed_rank, fn.lower()),
+                  })
+
+              # 如存在其他辅助文件，统一打包成单个 Extras.zip 并清理散落文件
+              extra_items = sorted(buckets["extra"], key=lambda x: x["fn"].lower())
+              extras_archive_info = None
+              if extra_items:
+                  zip_path = os.path.join(assets_dir, extras_zip_name)
+                  with zipfile.ZipFile(zip_path, "w") as zf:
+                      for it in extra_items:
+                          src_p = os.path.join(assets_dir, it["fn"])
+                          low_f = it["fn"].lower()
+                          comp = zipfile.ZIP_STORED if low_f.endswith((".gz", ".zip", ".xz", ".zst", ".bz2")) else zipfile.ZIP_DEFLATED
+                          zf.write(src_p, arcname=it["fn"], compress_type=comp)
+                  for it in extra_items:
+                      try:
+                          os.remove(os.path.join(assets_dir, it["fn"]))
+                      except OSError:
+                          pass
+                  extras_archive_info = {
+                      "fn": extras_zip_name,
+                      "count": len(extra_items),
+                      "members": [it["fn"] for it in extra_items],
+                      "size": os.path.getsize(zip_path),
+                  }
+
+              # 对最终留存于 release_assets/ 的全部资产（含 Extras.zip）生成统一大写 SHA256SUMS.txt
+              final_files = sorted(
+                  fn for fn in os.listdir(assets_dir)
+                  if os.path.isfile(os.path.join(assets_dir, fn)) and fn.lower() != "sha256sums.txt"
+              )
+              sha_lines = []
+              for fn in final_files:
+                  h = hashlib.sha256()
+                  with open(os.path.join(assets_dir, fn), "rb") as fh:
+                      for chunk in iter(lambda: fh.read(1048576), b""):
+                          h.update(chunk)
+                  sha_lines.append(f"{h.hexdigest()}  {fn}")
+              sha_content = "\n".join(sha_lines)
+              sha_path = os.path.join(assets_dir, "SHA256SUMS.txt")
+              with open(sha_path, "w", encoding="utf-8") as sf:
+                  sf.write(sha_content + "\n")
+              sha_size = os.path.getsize(sha_path)
+
+              def _render_table(rows):
+                  hdr = [
+                      "| 机型 | 分支 | 格式 | 类型 | 文件名 | 文件大小 | 下载地址 |",
+                      "| :--- | :--- | :---: | :--- | :--- | ---: | :---: |",
+                  ]
+                  for r in rows:
+                      dl = _v18_dl_links(repo_full, release_tag, r["fn"], cdn_url, mirror_url)
+                      hdr.append(
+                          f"| **{r['dev']}** | `{r['branch']}` | `{r['fmt']}` | {r['type']} | `{r['fn']}` | `{_v18_fmt_size(r['size'])}` | {dl} |"
+                      )
+                  return hdr
+
+              md_lines = ["### 📥 固件与文件下载清单"]
+              if cdn_url or mirror_url:
+                  md_lines.append("")
+                  md_lines.append("> 下载通道：`Release` 为 GitHub 官方直链；`CDN` / `Mirror` 为加速镜像通道（均支持大体积固件下载，可在工作流顶部 `CONFIG_10_OTHER` 自定义加速前缀）。")
+
+              sys_rows = sorted(buckets["sysupgrade"], key=lambda x: x["sort_key"])
+              if sys_rows:
+                  md_lines.extend(["", "#### 📦 完整刷机包（Sysupgrade）", "", *_render_table(sys_rows)])
+
+              rec_rows = sorted(buckets["recovery"], key=lambda x: x["sort_key"])
+              if rec_rows:
+                  md_lines.extend(["", "#### 🛠️ 救砖恢复与刷机过渡（Recovery / Kernel）", "", *_render_table(rec_rows)])
+
+              bl_rows = sorted(buckets["bootloader"], key=lambda x: x["sort_key"])
+              if bl_rows:
+                  md_lines.extend(["", "#### ⚡ 底层引导程序（BL2 Preloader / U-Boot）", "", *_render_table(bl_rows)])
+
+              misc_rows = [{
+                  "dev": "全部机型",
+                  "branch": "通用",
+                  "fmt": "TXT",
+                  "type": "校验清单 SHA-256",
+                  "fn": "SHA256SUMS.txt",
+                  "size": sha_size,
+              }]
+              if extras_archive_info:
+                  misc_rows.append({
+                      "dev": "全部机型",
+                      "branch": "通用",
+                      "fmt": "ZIP",
+                      "type": f"其他文件归档包 (含 {extras_archive_info['count']} 个文件)",
+                      "fn": extras_archive_info["fn"],
+                      "size": extras_archive_info["size"],
+                  })
+              md_lines.extend(["", "#### 🔐 校验文件与附加归档", "", *_render_table(misc_rows)])
+              if extras_archive_info:
+                  md_lines.append("")
+                  md_lines.append(f"> 附加归档包 `{extras_archive_info['fn']}` 包含：" + "、".join(f"`{m}`" for m in extras_archive_info["members"]))
+
+              return md_lines, sha_content, final_files, extras_archive_info
+
+          repo_full = os.environ.get("REPO_FULL", "")
+          cdn_url = cfg.get("release_cdn_url", "")
+          mirror_url = cfg.get("release_mirror_url", "")
+          dev_catalog = [(cfg.get("device_profile", "tyfza1_rtl9617c"), cfg.get("device_name", "TYFZA1 光猫 (2.5G)")), ("tyfza1-rtl9617c", cfg.get("device_name", "TYFZA1 光猫 (2.5G)"))]
+          default_branch = _v18_fmt_branch("OpenWrt", detected_ver)
+          file_branch_map = {fn: default_branch for fn in staged_files}
+
+          dl_md_lines, sha_content, final_files, extras_info = _v18_build_assets_and_tables(
+              assets_dir="release_assets",
+              raw_files=staged_files,
+              file_branch_map=file_branch_map,
+              dev_catalog=dev_catalog,
+              default_dev=cfg.get("device_name", "TYFZA1 光猫 (2.5G)"),
+              default_branch=default_branch,
+              extras_zip_name="PonWRT-TYFZA1-Extras.zip",
+              repo_full=repo_full,
+              release_tag=release_tag,
+              cdn_url=cdn_url,
+              mirror_url=mirror_url,
+          )
+          staged_files = final_files
 
           variants = cfg["variants"].split()
           has_std, has_pro = "Std" in variants, "Pro" in variants
-          theme_desc = "`Argon` 现代化视觉界面" if cfg.get("enable_argon") == "Y" else "`Bootstrap` 官方原生界面"
+          theme_desc = "`maofan` 现代化视觉界面" if cfg.get("enable_theme") == "Y" else "`Bootstrap` 官方原生界面"
           lan_ip, hostname_val = cfg.get("lan_ip", ""), cfg.get("hostname", "")
           login_user = cfg["login_user"]
           has_custom_pass = meta.get("has_custom_pass") == "yes"
@@ -3591,59 +4844,23 @@ jobs:
               ver_rows.append(f"| **`Pro`** | Professional 专业版 | `*-Pro-*` | {pro_summary} |")
 
           keep_m, keep_a = cfg.get("keep_manual", 1), cfg.get("keep_auto", 2)
-          if keep_m == 0 and keep_a == 0:
-              retain_desc = "全部保留（已关闭旧版自动清理）"
-          else:
-              km_txt = f"最近 **{keep_m}** 次手动" if keep_m > 0 else "手动与历史旧版不清理"
-              ka_txt = f"最近 **{keep_a}** 次自动" if keep_a > 0 else "自动不清理"
-              retain_desc = f"{km_txt} + {ka_txt}（其余旧版自动清理，永不误删本次发布）"
-
+          retain_desc = "全部保留（已关闭旧版自动清理）" if (keep_m == 0 and keep_a == 0) else f"仅保留最新 **{max(keep_m, keep_a)}** 个发布（强制保护本次与外部发布）"
           checks_desc = "✅ 已通过官方 LAN/UBI/Board/FE/NAND/LuCI 回归测试" if meta.get("post_checks_done") == "true" else "⏭️ 已按参数跳过"
 
-          notes_parts = [
-              f"## PonWRT-TYFZA1 {detected_ver} 光猫固件 ({edition_label})", "",
-              f"> 本版固件于 **{cfg['build_start_time']}** 启动云端构建（{rmeta['trigger_label']} · {rmeta['change_reason']}），同步 [LeoooChen/PonWRT-TYFZA1]({cfg['repo_url']}) 主线截至 **{commit_time}**（Commit `{commit_hash}`），完整保留 RTL9617C 2.5G 口底层驱动、原生 PE 卸载固件、OMCI 与 FIT 验证启动签名。",
-              "", "### 系统概览与硬件规格", "", "| 项目 | 规格与预设 |", "| :--- | :--- |",
-              f"| **目标机型** | **{cfg['device_name']}**（`{cfg['device_profile']}`） |",
-              f"| **硬件平台** | {cfg['device_spec']} |",
-              f"| **源码版本** | PonWRT-TYFZA1 `{detected_ver}`（`{cfg['branch_name']}` @ `{commit_hash}`） |",
-              f"| **OMCI 工具链** | Rust `{meta.get('rust_ver', '1.96.1')}` (`aarch64-unknown-linux-musl`) + LLVM/Clang 18 |",
-              f"| **产物格式** | {fmt_note} |",
-              f"| **构建规格** | `{edition_label}` |",
-              f"| **回归校验** | {checks_desc} |",
-              f"| **默认 LAN 地址** | `{lan_ip or '保留原厂默认'}`（主机名：`{hostname_val or '保留原厂默认'}`） |",
-              f"| **默认登录账号** | {user_desc} |",
-              f"| **默认登录密码** | {pass_desc} |",
-              f"| **国家/地区** | {country_label} |",
-              f"| **系统时区** | `{tz_name}`（POSIX: `{tz_posix}`） |",
-              f"| **桌面主题** | {theme_desc}（默认简体中文界面） |",
-              f"| **编译加速** | `ccache` {ccache_desc} |",
-              f"| **发布保留策略** | {retain_desc} |",
-              f"| **构建时间** | {cfg['build_start_time']} 开编 · {finish_time} 发布（Build `#{run_num}`） |",
-              "", "### 网络与默认登录说明", "",
-              f"- **网页后台 (LuCI)**：`http://{lan_ip or '192.168.1.1'}`（主机名 `{hostname_val or 'PonWrt-TYFZA1'}`）",
-              f"- **SSH 终端连线**：`ssh {login_user}@{lan_ip or '192.168.1.1'}`",
-              f"- **账号说明**：{user_note}",
-              f"- **密码说明**：{pass_note}",
-              "", "### 版本阵容与产物说明", "", ver_intro, "",
-              "| 代号 | 版本定位 | 文件名标识 | 预载模块摘要 |", "| :--- | :--- | :--- | :--- |", *ver_rows, "",
-              "- `*-sysupgrade.bin`：已完成 FIT 签名的系统升级镜像，适用于已刷入 PonWRT 的 Web/命令行升级。",
-              *(["- `*-telnet-install.tar.gz`：首次从原厂系统通过 Telnet 刷入 PonWRT-TYFZA1 的安装归档包。"] if any(f.endswith("telnet-install.tar.gz") for f in staged_files) else []),
-              *(["- `*-apk.tar.gz`：配套离线 APK 软件仓库归档。"] if any(f.endswith("apk.tar.gz") for f in staged_files) else []),
-              *(["- `PonWRT-TYFZA1-source-*.tar.gz`：对应上游锁定提交的 GPL 合规源码归档。"] if any(f.startswith("PonWRT-TYFZA1-source-") for f in staged_files) else []),
-              "", "### 模块整合明细（Std / Pro）", "", "#### ✅ Std 标准版 — 已整合编译模块（含 TYFZA1 原生光猫 PON/OMCI/PE 驱动）", "",
-          ]
-          notes_parts.extend(["| 套件模块 | 说明 | 状态 |", "| :--- | :--- | :---: |", *std_inc] if std_inc else ["- 仅保留 TYFZA1 原生光猫基础系统"])
-          if std_exc: notes_parts.extend(["", "**⬜ Std 未整合编译模块：**", "", *std_exc])
-
-          notes_parts.extend(["", "#### ✅ Pro 专业版 — 额外叠加编译模块", ""])
-          notes_parts.extend(["| 套件模块 | 说明 | 状态 |", "| :--- | :--- | :---: |", *pro_inc] if pro_inc else ["- 无（本次未整合任何 Pro 专属模块）"])
-          if pro_exc: notes_parts.extend(["", "**⬜ Pro 未整合编译模块：**", "", *pro_exc])
-
+          mod_detail_lines = ["#### ✅ Std 标准版 — 已整合编译模块（含 TYFZA1 原生光猫 PON/OMCI/PE 驱动）", ""]
+          mod_detail_lines.extend(["| 套件模块 | 说明 | 状态 |", "| :--- | :--- | :---: |", *std_inc] if std_inc else ["- 仅保留 TYFZA1 原生光猫基础系统"])
+          if std_exc:
+              mod_detail_lines.extend(["", "**⬜ Std 未整合编译模块：**", "", *std_exc])
+          mod_detail_lines.extend(["", "#### ✅ Pro 专业版 — 额外叠加编译模块", ""])
+          mod_detail_lines.extend(["| 套件模块 | 说明 | 状态 |", "| :--- | :--- | :---: |", *pro_inc] if pro_inc else ["- 无（本次未整合任何 Pro 专属模块）"])
+          if pro_exc:
+              mod_detail_lines.extend(["", "**⬜ Pro 未整合编译模块：**", "", *pro_exc])
           if ext_inc or ext_exc:
-              notes_parts.extend(["", "#### 🧩 扩展 Pro 模块（EXTRA_PRO_MODULES）", ""])
-              if ext_inc: notes_parts.extend(["| 套件模块 | 说明 | 状态 |", "| :--- | :--- | :---: |", *ext_inc])
-              if ext_exc: notes_parts.extend(["", "**⬜ 未整合之扩展 Pro 模块：**", "", *ext_exc])
+              mod_detail_lines.extend(["", "#### 🧩 扩展 Pro 模块（EXTRA_PRO_MODULES）", ""])
+              if ext_inc:
+                  mod_detail_lines.extend(["| 套件模块 | 说明 | 状态 |", "| :--- | :--- | :---: |", *ext_inc])
+              if ext_exc:
+                  mod_detail_lines.extend(["", "**⬜ 未整合之扩展 Pro 模块：**", "", *ext_exc])
 
           up_chk_status = (
               f"已启用 (`Y`) · 每日 `{rmeta.get('check_time', '06:23')}`（UTC cron `{rmeta.get('check_utc_cron', '23 22 * * *')}` · {rmeta.get('track_scope_cn', '仅追踪主线提交')}）"
@@ -3651,7 +4868,6 @@ jobs:
               else f"已关闭 (`N`) · 预设巡检时间 `{rmeta.get('check_time', '06:23')}`"
           )
           sched_status_block = [
-              "",
               "<!-- SCHEDULE_STATUS_START -->",
               "### ⏰ 自动巡检与定时编译状态（每次执行自动回写）",
               "",
@@ -3674,12 +4890,75 @@ jobs:
               "<!-- SCHEDULE_STATUS_END -->",
           ]
 
-          notes_parts.extend([
-              "", "### 文件校验 (SHA-256)", "", "```text", sha_content, "```",
-              *sched_status_block, "",
+          notes_parts = [
+              f"## PonWRT-TYFZA1 {detected_ver} 光猫固件 ({edition_label})", "",
+              f"> 本版固件于 **{cfg['build_start_time']}** 启动云端构建（{rmeta['trigger_label']} · {rmeta['change_reason']}），同步 [LeoooChen/PonWRT-TYFZA1]({cfg['repo_url']}) 主线截至 **{commit_time}**（Commit `{commit_hash}`），完整保留 RTL9617C 2.5G 口底层驱动、原生 PE 卸载固件、OMCI 与 FIT 验证启动签名。",
+              "",
+              *dl_md_lines,
+              *(
+                  [
+                      "",
+                      f"> ⚠️ **Pro 扩容大镜像刷机指引（SquashFS `{meta.get('pro_sqfs_bytes', 0) / 1048576:.2f} MiB` > 原厂 `32.09 MiB` 槽位）**：",
+                      "> - 因 Pro 版内置了 UPX 极致压缩的 `mihomo-smart` 与 `yq` 实现开箱即用，本工作流已**自动禁发 Pro 版 `telnet-install.tar.gz`** 防止在原厂系统或旧版（`≤ v0.9.3-beta`）误刷超限。",
+                      "> - **原厂首次刷机 / 旧版过渡升级**：请先使用同版 **`Std`（≤ 32.09 MiB）** 的 `telnet-install.tar.gz` 或 `sysupgrade.bin` 完成分区扩容迁移，随后在 Web 后台或命令行通过 `sysupgrade` 直接刷入 **`Pro`** 版 `sysupgrade.bin`。",
+                  ]
+                  if meta.get("pro_exceeds_oem") == "true"
+                  else []
+              ),
+              "", "### ⚙️ 系统概览与默认访问", "", "| 项目 | 规格与预设 |", "| :--- | :--- |",
+              f"| **系统与分支** | `{default_branch}`（`{cfg['branch_name']}` @ `{commit_hash}`） |",
+              f"| **目标机型与平台** | **{cfg['device_name']}**（`{cfg['device_profile']}`） · {cfg['device_spec']} |",
+              f"| **OMCI 工具链与校验** | Rust `{meta.get('rust_ver', '1.96.1')}` + LLVM/Clang 18 · {checks_desc} |",
+              f"| **产物格式与规格** | {fmt_note} · `{edition_label}` |",
+              f"| **默认 LAN 地址** | `{lan_ip or '保留原厂默认'}`（主机名：`{hostname_val or '保留原厂默认'}`） |",
+              f"| **默认登录账号** | {user_desc} |",
+              f"| **默认登录密码** | {pass_desc} |",
+              f"| **地区 / 时区 / 主题** | {country_label} · `{tz_name}`（`{tz_posix}`） · {theme_desc} |",
+              f"| **编译加速与保留** | `ccache` {ccache_desc} · {retain_desc} |",
+              f"| **构建时间** | {cfg['build_start_time']} 开编 · {finish_time} 发布（Build `#{run_num}`） |",
+              "",
+              f"- **网页后台 (LuCI)**：`http://{lan_ip or '192.168.1.1'}`（主机名 `{hostname_val or 'PonWrt-TYFZA1'}`） ｜ **SSH 连接**：`ssh {login_user}@{lan_ip or '192.168.1.1'}`",
+              f"- **账号与密码**：{user_note} {pass_note}",
+              "- **拥塞控制切换**：登录 LuCI 后前往「**网络 → 拥塞控制**」，可实时查看内核状态并在 **BBR / CUBIC** 之间一键即时切换。",
+              "", "### 🧩 版本阵容", "", ver_intro, "",
+              "| 代号 | 版本定位 | 文件名标识 | 预载模块摘要 |", "| :--- | :--- | :--- | :--- |", *ver_rows,
+              "",
+              "<details>",
+              f"<summary>📋 模块整合明细（Std / Pro）— 点击展开详情（Std {len(std_inc)} 项 / Pro +{len(pro_inc)} 项）</summary>",
+              "",
+              *mod_detail_lines,
+              "",
+              "</details>",
+              "",
+              "<details>",
+              "<summary>🖥️ 本次编译机型与硬件规格（共 1 款机型）— 点击展开详情</summary>",
+              "",
+              "| 机型名称 | 平台架构 | 固件代号 (Profile) | 硬件与特性规格 |",
+              "| :--- | :--- | :--- | :--- |",
+              f"| **{cfg['device_name']}** | `rtl9617c/generic` | `{cfg['device_profile']}` | {cfg['device_spec']} |",
+              "",
+              "</details>",
+              "",
+              "<details>",
+              f"<summary>🔐 完整文件校验值（SHA-256 · 共 {len(final_files)} 个文件）— 点击展开详情</summary>",
+              "",
+              "```text",
+              sha_content,
+              "```",
+              "",
+              "</details>",
+              "",
+              "<details>",
+              "<summary>🕒 排程规则与巡检执行记录 — 点击展开详情</summary>",
+              "",
+              *sched_status_block,
+              "",
+              "</details>",
+              "",
+              "<!-- WORKFLOW_ID:ponwrt-tyfza1 -->",
               f"<!-- BUILD_KIND:{rmeta.get('build_kind', 'manual')} -->",
               f"<!-- UPSTREAM_FINGERPRINT:{rmeta['upstream_fingerprint']} -->",
-          ])
+          ]
           if rmeta.get("sched_marker"): notes_parts.append(f"<!-- SCHED_BUILD_DAY:{rmeta['sched_marker']} -->")
           if rmeta.get("auto_build_day"): notes_parts.append(f"<!-- AUTO_BUILD_DAY:{rmeta['auto_build_day']} -->")
           if rmeta.get("up_check_marker"): notes_parts.append(f"<!-- LAST_UPSTREAM_CHECK_DAY:{rmeta['up_check_marker']} -->")
@@ -3705,8 +4984,10 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           generate_release_notes: false
           fail_on_unmatched_files: true
+          make_latest: 'true'
 
       - name: 清理旧版发布（0=不清理，强制保护本次发布与外部发布）(Prune Old Releases & Tags)
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_FULL: ${{ github.repository }}
@@ -3800,23 +5081,26 @@ jobs:
                   all_rels.extend(batch)
                   if len(batch) < 100: break
 
-              pub = sorted([r for r in all_rels if not r.get("draft")], key=lambda r: (r.get("created_at") or "", int(r.get("id") or 0)), reverse=True)
+              pub = sorted([r for r in all_rels if not r.get("draft")], key=lambda r: (r.get("published_at") or r.get("created_at") or "", int(r.get("id") or 0)), reverse=True)
               classified = [(r, classify(r)) for r in pub]
               external_rels = [r for r, c in classified if c == "external"]
               managed_rels = [(r, c) for r, c in classified if c != "external"]
 
-              manual_rels = [r for r, c in managed_rels if c in ("manual", "legacy_managed")]
-              auto_rels = [r for r, c in managed_rels if c == "auto"]
-
-              kept_manual = manual_rels if keep_manual == 0 else manual_rels[:keep_manual]
-              kept_auto = auto_rels if keep_auto == 0 else auto_rels[:keep_auto]
-              kept_ids = {r.get("id") for r in kept_manual + kept_auto}
+              keep_latest = max(keep_manual, keep_auto)
+              all_managed = [r for r, _ in managed_rels]
+              kept = list(all_managed) if keep_latest == 0 else list(all_managed[:keep_latest])
+              kept_ids = {r.get("id") for r in kept}
               if current_tag:
-                  for r, _ in managed_rels:
-                      if (r.get("tag_name") or "").strip() == current_tag:
-                          kept_ids.add(r.get("id"))
-
-              to_delete = [r for r, _ in managed_rels if r.get("id") not in kept_ids]
+                  for r in all_managed:
+                      if (r.get("tag_name") or "").strip() == current_tag and r.get("id") not in kept_ids:
+                          kept.insert(0, r)
+                          if keep_latest > 0:
+                              kept = kept[:keep_latest]
+                          kept_ids = {x.get("id") for x in kept}
+                          break
+              kept_manual, kept_auto = kept, []
+              to_delete = [r for r in all_managed if r.get("id") not in kept_ids]
+              print(f"[final 统一留存] 仅保留最新 {len(kept)}/{keep_latest or '全部'} 个发布: {[r.get('tag_name') for r in kept]}")
 
               print(f"保留手动/历史 ({len(kept_manual)}/{'全部' if keep_manual == 0 else keep_manual}): {[r.get('tag_name') for r in kept_manual]}")
               print(f"保留自动 ({len(kept_auto)}/{'全部' if keep_auto == 0 else keep_auto}): {[r.get('tag_name') for r in kept_auto]}")
@@ -3859,10 +5143,12 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: 仅更新最新 Release 发布页描述的排程规则、本次执行结果与下次执行时间（不动固件附件）
+        timeout-minutes: 6
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_FULL: ${{ github.repository }}
           RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           BUILD_RESULT: ${{ needs.build.result }}
