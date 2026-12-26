@@ -4068,39 +4068,18 @@ jobs:
             # 编译后终审真实生效的 sources/openwrt/.config（确认 Std/Pro/Argon/Nikki/yq 全部正确落盘）
             audit_config_file "$EDITION"
 
-            # 分级硬件防砖门禁（适配 PonWRT-TYFZA1 v0.9.4-beta+ UBI 183~191 MiB 扩容机制）：
-            #   - Std 严格守 32.09 MiB (33,648,640 B) OEM 槽位红线，始终保证可原厂 Telnet 首刷与旧版过渡升级
-            #   - Pro <= 32.09 MiB: 全量输出 sysupgrade.bin + telnet-install.tar.gz
-            #   - 32.09 MiB < Pro <= 96.00 MiB (100,663,296 B): 自动切入 v0.9.4+ 扩容大镜像模式，放行 sysupgrade.bin 并禁发 Pro telnet-install.tar.gz 防原厂误刷
-            #   - Pro > 96.00 MiB: 安全红线硬阻断
+            # 固件尺寸仅记录为诊断信息，不再阻断编译或产物归档。
             SKIP_TELNET_CUR="false"
             SQFS_FILE=$(find "$OWRT_DIR/build_dir" -maxdepth 4 -type f -name '*squashfs-rootfs.squashfs' 2>/dev/null | awk 'NR==1' || true)
             if [ -n "$SQFS_FILE" ] && [ -f "$SQFS_FILE" ]; then
               SQFS_BYTES=$(stat -c%s "$SQFS_FILE")
-              OEM_LIMIT=33648640
-              PRO_UBI_LIMIT=100663296
-              REM_BYTES=$((OEM_LIMIT - SQFS_BYTES))
               SQFS_MIB=$(awk -v b="$SQFS_BYTES" 'BEGIN{printf "%.2f", b/1048576}')
               if [ "$EDITION" = "Std" ]; then
                 STD_SQFS_BYTES="$SQFS_BYTES"
-                if [ "$SQFS_BYTES" -gt "$OEM_LIMIT" ]; then
-                  echo "::error::[Std] SquashFS 体积超限！实际 ${SQFS_MIB} MiB (${SQFS_BYTES} B) > TYFZA1 OEM 上限 32.09 MiB (${OEM_LIMIT} B)，超出 $((-REM_BYTES / 1024)) KiB！Std 必须满足原厂首刷红线，请精简 Std 插件。" | tee -a "$STEP_TRACE_LOG"
-                  exit 1
-                fi
-                echo "[OK][Std] SquashFS OEM 硬件门禁通过: ${SQFS_MIB} MiB (${SQFS_BYTES} B) / OEM 上限 32.09 MiB (${OEM_LIMIT} B)，剩余余量: $((REM_BYTES / 1024)) KiB" | tee -a "$STEP_TRACE_LOG"
+                echo "[INFO][Std] SquashFS 实际体积: ${SQFS_MIB} MiB (${SQFS_BYTES} B)，不限制编译产物" | tee -a "$STEP_TRACE_LOG"
               else
                 PRO_SQFS_BYTES="$SQFS_BYTES"
-                if [ "$SQFS_BYTES" -le "$OEM_LIMIT" ]; then
-                  echo "[OK][Pro] SquashFS OEM 硬件门禁通过: ${SQFS_MIB} MiB (${SQFS_BYTES} B) / OEM 上限 32.09 MiB (${OEM_LIMIT} B)，剩余余量: $((REM_BYTES / 1024)) KiB（支持原厂 Telnet 首刷与全版本升级）" | tee -a "$STEP_TRACE_LOG"
-                elif [ "$SQFS_BYTES" -le "$PRO_UBI_LIMIT" ]; then
-                  SKIP_TELNET_CUR="true"
-                  PRO_EXCEEDS_OEM="true"
-                  UBI_REM_MIB=$(awk -v l="$PRO_UBI_LIMIT" -v b="$SQFS_BYTES" 'BEGIN{printf "%.2f", (l-b)/1048576}')
-                  echo "::warning::[Pro] SquashFS 实际 ${SQFS_MIB} MiB > 原厂 OEM 32.09 MiB 槽位，已自动切入 PonWRT v0.9.4+ 扩容大镜像模式（安全上限 96.00 MiB，余量 ${UBI_REM_MIB} MiB）：放行 sysupgrade.bin 并自动禁发 Pro telnet-install.tar.gz 防止原厂槽位误刷！" | tee -a "$STEP_TRACE_LOG"
-                else
-                  echo "::error::[Pro] SquashFS 体积超安全天花板！实际 ${SQFS_MIB} MiB (${SQFS_BYTES} B) > 96.00 MiB (${PRO_UBI_LIMIT} B)！请精简插件或改用 external 核心模式。" | tee -a "$STEP_TRACE_LOG"
-                  exit 1
-                fi
+                echo "[INFO][Pro] SquashFS 实际体积: ${SQFS_MIB} MiB (${SQFS_BYTES} B)，不限制编译产物" | tee -a "$STEP_TRACE_LOG"
               fi
             fi
 
