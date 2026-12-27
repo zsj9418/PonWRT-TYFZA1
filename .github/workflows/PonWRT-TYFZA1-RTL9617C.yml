@@ -2878,8 +2878,6 @@ jobs:
               [ -f "package/$sub/Makefile" ] && normalize_local_makefile "package/$sub/Makefile"
             done
 
-            # 将 honk 的硬依赖 +v2ray-geoip +v2ray-geosite（约 24 MiB 地理数据）改为「后装」：
-            # 去掉 “+” 前缀，使其不再被强制拉入 rootfs；改由离线/在线源按需安装。
             if [ -f package/honk/Makefile ]; then
               sed -i -E 's/\+v2ray-(geoip|geosite)/v2ray-\1/g' package/honk/Makefile
               echo "[OK] honk 地理数据依赖已改为后装（不再强制内置 v2ray-geoip / v2ray-geosite）"
@@ -3108,6 +3106,19 @@ jobs:
           https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/routing/packages.adb
           https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/telephony/packages.adb
           APKREPOEOF
+
+          # 内置 dllkids 第三方软件源（apk-tools v3 / SDK 25.12）与其签名公钥，刷机后可在软件源直接刷新使用
+          mkdir -p files/etc/apk/keys
+          cat > files/etc/apk/repositories.d/customfeeds.list << 'DLLKIDSREPOEOF'
+          https://down.dllkids.xyz/openwrt-feed/25.12/aarch64_cortex-a53/packages.adb
+          DLLKIDSREPOEOF
+          cat > files/etc/apk/keys/dllkids-feed.pub.pem << 'DLLKIDSKEYEOF'
+          -----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwTKjlQgSu4H+uwQt5PlHsFsxMehB
+          JVXQOIgHzb6TOgvxY6nhY+e9SDWguPidN9V1o/6INgP/KT+yNvZo6ArTtg==
+          -----END PUBLIC KEY-----
+          DLLKIDSKEYEOF
+          chmod 644 files/etc/apk/keys/dllkids-feed.pub.pem
 
           # NTFS3 中文自动挂载热插拔脚本（rw,relatime,uid=65534,gid=65534,force,iocharset=utf8）
           mkdir -p files/etc/hotplug.d/block
@@ -3503,9 +3514,6 @@ jobs:
           } > files/etc/uci-defaults/99-z-custom-preset
           chmod 0755 files/etc/uci-defaults/99-z-custom-preset
 
-          # 修复：Lua CBI 插件（luci-app-unishare）内置刷机后首次开机偶发「已安装但无面板」。
-          # 控制器以 /etc/config/unishare 是否存在决定是否注册菜单；此处确保配置就绪并清空
-          # LuCI 索引/模块缓存，强制下次访问重新扫描所有控制器（等价于卸载重装触发的 postinst 动作）。
           {
             echo '#!/bin/sh'
             echo '[ -f /etc/config/unishare ] || touch /etc/config/unishare'
@@ -3756,9 +3764,6 @@ jobs:
                   lines.append(f"CONFIG_PACKAGE_{req_pkg}=y")
                   print(f"  [插件运行依赖] 已显式启用: CONFIG_PACKAGE_{req_pkg}=y")
 
-          # honk 地理数据（v2ray-geoip / v2ray-geosite，约 24 MiB）改为「后装」：
-          # 仅编译进离线 apk 仓库（=m，不写入 rootfs），刷机后按需安装，避免 Std 镜像被撑爆。
-          # honk 默认 enabled=0，缺数据不影响开机；启用前需装回 geodata，或在面板内开启 geo_auto 自动下载。
           if honk_selected:
               for geo_pkg in ("v2ray-geoip", "v2ray-geosite"):
                   if geo_pkg not in active_neg:
@@ -4190,8 +4195,6 @@ jobs:
             ls -lh "$REL_STAGE"
 
             IMG_VERSION=$(detect_img_version)
-            # 固件命名：编译日期 - 设备型号(TYFZA1) - 版本号 [- 版本分支]
-            # 使用「编译当天」日期（按用户时区），而非上游提交日期，避免产物名长期停在旧日期。
             _TZ_FOR_DATE=$(printf '%s' "${BUILD_CONFIG_JSON:-}" | jq -r '.tz_name // empty' 2>/dev/null || true)
             [ -n "$_TZ_FOR_DATE" ] || _TZ_FOR_DATE="Asia/Singapore"
             BUILD_DATE=$(TZ="$_TZ_FOR_DATE" date +'%Y%m%d')
