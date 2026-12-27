@@ -147,6 +147,15 @@ env:
     # · lucky 反向代理 / 内网穿透面板与核心（源自 gdy666/luci-app-lucky，仓库根目录含 lucky/ 与 luci-app-lucky/）
     Y|luci-app-lucky|【定制】【关键插件】lucky 反向代理 LuCI 面板（源自 gdy666/luci-app-lucky，自动拉起 lucky 核心）
     Y|lucky|【定制】【关联包】lucky 反向代理核心（源自 gdy666/luci-app-lucky）
+    # · zmesh 跨品牌 Wi-Fi Mesh 主控与 802.11k/v/r 漫游引擎（源自 fxfall/zmesh，仓库根目录含 zmesh/ 与 luci-app-zmesh/）
+    Y|luci-app-zmesh|【定制】【关键插件】zmesh 跨品牌 Mesh / 无缝漫游 LuCI 面板（源自 fxfall/zmesh，自动拉起 zmeshd 核心）
+    Y|zmeshd|【定制】【关联包】zmesh 主控守护进程（源自 fxfall/zmesh，依赖 ip-bridge + zmeshd-ir）
+    Y|zmeshd-ir|【定制】【关联包】zmesh 协议翻译引擎与机型 Profile（源自 fxfall/zmesh）
+    Y|zmesh-ctl|【定制】【关联包】zmesh JSON-RPC 命令行工具（源自 fxfall/zmesh）
+    Y|ip-bridge|【定制】【依赖】bridge 网桥工具（zmeshd 硬依赖，iproute2 子包）
+    Y|rpcd-mod-ucode|【定制】【依赖】rpcd ucode 插件后端（luci-app-zmesh 硬依赖）
+    # · zmesh-agent 受控子节点微代理（源自 fxfall/zmesh-agent，零依赖静态 C11，默认随 zmesh 停用）
+    Y|zmesh-agent|【定制】【关联包】zmesh 受控子节点微代理（源自 fxfall/zmesh-agent，EasyMesh R2 + ZMesh-Ext v1）
 
   CONFIG_4_PRO_MODULES: |
     # 【已移除 Pro】本仓库仅编译 Std 标准版，以下 Pro 叠加插件全部停用（保留占位便于日后恢复）
@@ -2970,6 +2979,47 @@ jobs:
             echo "[OK] 已准备并规范化 kenzok8/small-package 定制套件: unishare / luci-app-unishare / webdav2"
           fi
 
+          # 3E) 准备 zmesh 主控/面板与 zmesh-agent 受控微代理（源自 fxfall/zmesh 与 fxfall/zmesh-agent）
+          if python3 -c "import json,sys; m=json.load(open('/tmp/mod_plan/std_modules.json',encoding='utf-8')); want={'zmeshd','luci-app-zmesh','zmesh-agent'}; sys.exit(0 if any((x.get('pkg') in want) and not x.get('neg') for x in m) else 1)"; then
+            for _repo in fxfall/zmesh fxfall/zmesh-agent; do
+              _name="${_repo##*/}"
+              rm -rf "/tmp/${_name}_src"
+              for attempt in 1 2 3; do
+                if timeout 240 git "${GIT_NET_OPTS[@]}" clone --depth 1 --single-branch "https://github.com/${_repo}.git" "/tmp/${_name}_src" </dev/null; then
+                  break
+                fi
+                rm -rf "/tmp/${_name}_src"
+                [ "$attempt" -eq 3 ] && { echo "::error::拉取 ${_repo} 仓库失败！"; exit 1; }
+                sleep $((attempt * 4))
+              done
+              rm -rf "/tmp/${_name}_src/.git"
+              case "$_name" in
+                zmesh)       _subs="zmesh luci-app-zmesh" ;;
+                zmesh-agent) _subs="zmesh-agent" ;;
+              esac
+              for sub in $_subs; do
+                _src=""
+                for cand in "/tmp/${_name}_src/$sub" "/tmp/${_name}_src/package/$sub"; do
+                  [ -d "$cand" ] && { _src="$cand"; break; }
+                done
+                if [ -z "$_src" ]; then
+                  _found="$(find "/tmp/${_name}_src" -maxdepth 4 -type d -name "$sub" -print -quit 2>/dev/null || true)"
+                  [ -n "$_found" ] && _src="$_found"
+                fi
+                if [ -z "$_src" ]; then
+                  echo "::error::${_repo} 中未找到套件目录: $sub（请确认该仓库确实包含此包）"; exit 1
+                fi
+                rm -rf "package/$sub"
+                cp -rf "$_src" "package/$sub"
+                [ -f "package/$sub/Makefile" ] && normalize_local_makefile "package/$sub/Makefile"
+              done
+            done
+            for _mk in package/zmesh/Makefile package/zmesh-agent/Makefile; do
+              [ -f "$_mk" ] && sed -i 's/ -Werror//g' "$_mk"
+            done
+            echo "[OK] 已准备并规范化 fxfall/zmesh 定制套件: zmesh / luci-app-zmesh / zmesh-agent"
+          fi
+
           # 4) 准备 EXTRA_PRO_MODULES 中的第三方 Git 仓库插件（暂存至 /tmp/staged_pro_pkgs，Pro 编译前再落盘）
           if [ "$NEED_PRO" = "true" ] && [ "$EN_PRO_PLG" = "Y" ]; then
             python3 - "$STAGE_PRO" << 'PYEOF'
@@ -3755,9 +3805,11 @@ jobs:
           # 避免仅在 apk rootfs 安装阶段才出现 “no such package”。
           honk_selected = bool(active_pos & {"honk", "luci-app-honk"})
           unishare_selected = bool(active_pos & {"unishare", "luci-app-unishare"})
+          zmesh_selected = bool(active_pos & {"zmeshd", "luci-app-zmesh"})
           for req_pkg in (
               *(("curl", "ca-bundle") if honk_selected else ())
               , *(("webdav2", "samba4-server") if unishare_selected else ())
+              , *(("ip-bridge", "rpcd-mod-ucode", "zmeshd-ir") if zmesh_selected else ())
           ):
               if req_pkg not in active_neg:
                   cfg_text = drop_pkg(cfg_text, req_pkg)
