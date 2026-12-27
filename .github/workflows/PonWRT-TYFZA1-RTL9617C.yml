@@ -2878,6 +2878,13 @@ jobs:
               [ -f "package/$sub/Makefile" ] && normalize_local_makefile "package/$sub/Makefile"
             done
 
+            # 将 honk 的硬依赖 +v2ray-geoip +v2ray-geosite（约 24 MiB 地理数据）改为「后装」：
+            # 去掉 “+” 前缀，使其不再被强制拉入 rootfs；改由离线/在线源按需安装。
+            if [ -f package/honk/Makefile ]; then
+              sed -i -E 's/\+v2ray-(geoip|geosite)/v2ray-\1/g' package/honk/Makefile
+              echo "[OK] honk 地理数据依赖已改为后装（不再强制内置 v2ray-geoip / v2ray-geosite）"
+            fi
+
             # honk 的 Makefile 直接依赖 v2ray-geoip / v2ray-geosite。
             # 不能只落盘 honk 与面板；缺少同包仓库中的 geodata 会在最终 apk 安装阶段才报 no such package。
             rm -rf /tmp/kenzok8_honk_deps
@@ -3496,9 +3503,22 @@ jobs:
           } > files/etc/uci-defaults/99-z-custom-preset
           chmod 0755 files/etc/uci-defaults/99-z-custom-preset
 
+          # 修复：Lua CBI 插件（luci-app-unishare）内置刷机后首次开机偶发「已安装但无面板」。
+          # 控制器以 /etc/config/unishare 是否存在决定是否注册菜单；此处确保配置就绪并清空
+          # LuCI 索引/模块缓存，强制下次访问重新扫描所有控制器（等价于卸载重装触发的 postinst 动作）。
+          {
+            echo '#!/bin/sh'
+            echo '[ -f /etc/config/unishare ] || touch /etc/config/unishare'
+            echo 'rm -f /tmp/luci-indexcache* /tmp/luci-modulecache* 2>/dev/null'
+            echo 'exit 0'
+          } > files/etc/uci-defaults/99-zz-luci-cache-refresh
+          chmod 0755 files/etc/uci-defaults/99-zz-luci-cache-refresh
+
       - name: 6. 增量编译 TYFZA1 Std/Pro、官方后置校验与产物打包归档 (Build, Verify & Package)
         timeout-minutes: 300
         working-directory: ./tyfza1
+        env:
+          BUILD_CONFIG_JSON: ${{ needs.prepare.outputs.build_config_json }}
         run: |
           set -euo pipefail
           source /tmp/build_lib.sh
@@ -3728,13 +3748,23 @@ jobs:
           honk_selected = bool(active_pos & {"honk", "luci-app-honk"})
           unishare_selected = bool(active_pos & {"unishare", "luci-app-unishare"})
           for req_pkg in (
-              *(("curl", "v2ray-geoip", "v2ray-geosite", "ca-bundle") if honk_selected else ())
+              *(("curl", "ca-bundle") if honk_selected else ())
               , *(("webdav2", "samba4-server") if unishare_selected else ())
           ):
               if req_pkg not in active_neg:
                   cfg_text = drop_pkg(cfg_text, req_pkg)
                   lines.append(f"CONFIG_PACKAGE_{req_pkg}=y")
                   print(f"  [插件运行依赖] 已显式启用: CONFIG_PACKAGE_{req_pkg}=y")
+
+          # honk 地理数据（v2ray-geoip / v2ray-geosite，约 24 MiB）改为「后装」：
+          # 仅编译进离线 apk 仓库（=m，不写入 rootfs），刷机后按需安装，避免 Std 镜像被撑爆。
+          # honk 默认 enabled=0，缺数据不影响开机；启用前需装回 geodata，或在面板内开启 geo_auto 自动下载。
+          if honk_selected:
+              for geo_pkg in ("v2ray-geoip", "v2ray-geosite"):
+                  if geo_pkg not in active_neg:
+                      cfg_text = drop_pkg(cfg_text, geo_pkg)
+                      lines.append(f"CONFIG_PACKAGE_{geo_pkg}=m")
+                      print(f"  [后装] honk 地理数据仅编入离线源、不内置 rootfs: CONFIG_PACKAGE_{geo_pkg}=m")
 
           # 通用 APK 互斥套件自动消解（ip-full vs ip-tiny、dnsmasq-full vs dnsmasq）
           if "ip-full" in active_pos:
@@ -4160,7 +4190,13 @@ jobs:
             ls -lh "$REL_STAGE"
 
             IMG_VERSION=$(detect_img_version)
-            PREFIX="tyfza1-rtl9617c-${IMG_VERSION}-${UPSTREAM_DATE}-${EDITION}"
+            # 固件命名：编译日期 - 设备型号(TYFZA1) - 版本号 [- 版本分支]
+            # 使用「编译当天」日期（按用户时区），而非上游提交日期，避免产物名长期停在旧日期。
+            _TZ_FOR_DATE=$(printf '%s' "${BUILD_CONFIG_JSON:-}" | jq -r '.tz_name // empty' 2>/dev/null || true)
+            [ -n "$_TZ_FOR_DATE" ] || _TZ_FOR_DATE="Asia/Singapore"
+            BUILD_DATE=$(TZ="$_TZ_FOR_DATE" date +'%Y%m%d')
+            PREFIX="${BUILD_DATE}-TYFZA1-${IMG_VERSION}-${EDITION}"
+            echo "[INFO][${EDITION}] 固件命名前缀: ${PREFIX} (BUILD_DATE=${BUILD_DATE}, TZ=${_TZ_FOR_DATE})"
 
             # 归档核心刷机产物、校验二进制魔数（对齐 PonWrt-v18.yml）并按 BUILD_FORMAT / INCLUDE_METADATA 筛选
             detect_magic_tag() {
@@ -4503,9 +4539,11 @@ jobs:
           commit_hash = meta.get("upstream_commit_hash") or cfg["tyfza1_short"]
           edition_label = cfg.get("edition_label") or "+".join(cfg.get("variants", "Std Pro").split())
 
-          def _v18_norm_name(fn: str, os_prefix: str = "OpenWrt") -> str:
+          def _v18_norm_name(fn: str, os_prefix: str = "") -> str:
               low = fn.lower()
               if low in ("sha256sums.txt", "copying", "build-manifest.json") or low.startswith(("build-meta-", "profiles-", "ponwrt-tyfza1-source")):
+                  return fn
+              if not os_prefix:
                   return fn
               if fn.startswith(f"{os_prefix}-"):
                   return fn
