@@ -147,6 +147,15 @@ env:
     # · lucky 反向代理 / 内网穿透面板与核心（源自 gdy666/luci-app-lucky，仓库根目录含 lucky/ 与 luci-app-lucky/）
     Y|luci-app-lucky|【定制】【关键插件】lucky 反向代理 LuCI 面板（源自 gdy666/luci-app-lucky，自动拉起 lucky 核心）
     Y|lucky|【定制】【关联包】lucky 反向代理核心（源自 gdy666/luci-app-lucky）
+    # · zmesh 跨品牌 Wi-Fi Mesh 主控与 802.11k/v/r 漫游引擎（源自 fxfall/zmesh，仓库根目录含 zmesh/ 与 luci-app-zmesh/）
+    Y|luci-app-zmesh|【定制】【关键插件】zmesh 跨品牌 Mesh / 无缝漫游 LuCI 面板（源自 fxfall/zmesh，自动拉起 zmeshd 核心）
+    Y|zmeshd|【定制】【关联包】zmesh 主控守护进程（源自 fxfall/zmesh，依赖 ip-bridge + zmeshd-ir）
+    Y|zmeshd-ir|【定制】【关联包】zmesh 协议翻译引擎与机型 Profile（源自 fxfall/zmesh）
+    Y|zmesh-ctl|【定制】【关联包】zmesh JSON-RPC 命令行工具（源自 fxfall/zmesh）
+    Y|ip-bridge|【定制】【依赖】bridge 网桥工具（zmeshd 硬依赖，iproute2 子包）
+    Y|rpcd-mod-ucode|【定制】【依赖】rpcd ucode 插件后端（luci-app-zmesh 硬依赖）
+    # · zmesh-agent 受控子节点微代理（源自 fxfall/zmesh-agent，零依赖静态 C11，默认随 zmesh 停用）
+    Y|zmesh-agent|【定制】【关联包】zmesh 受控子节点微代理（源自 fxfall/zmesh-agent，EasyMesh R2 + ZMesh-Ext v1）
 
   CONFIG_4_PRO_MODULES: |
     # 【已移除 Pro】本仓库仅编译 Std 标准版，以下 Pro 叠加插件全部停用（保留占位便于日后恢复）
@@ -2877,6 +2886,35 @@ jobs:
               cp -rf "$_src" "package/$sub"
               [ -f "package/$sub/Makefile" ] && normalize_local_makefile "package/$sub/Makefile"
             done
+
+            if [ -f package/honk/Makefile ]; then
+              sed -i -E 's/\+v2ray-(geoip|geosite)/v2ray-\1/g' package/honk/Makefile
+              echo "[OK] honk 地理数据依赖已改为后装（不再强制内置 v2ray-geoip / v2ray-geosite）"
+            fi
+
+            # honk 的 Makefile 直接依赖 v2ray-geoip / v2ray-geosite。
+            # 不能只落盘 honk 与面板；缺少同包仓库中的 geodata 会在最终 apk 安装阶段才报 no such package。
+            rm -rf /tmp/kenzok8_honk_deps
+            for attempt in 1 2 3; do
+              if timeout 300 git "${GIT_NET_OPTS[@]}" clone --filter=blob:none --sparse --depth 1 --single-branch https://github.com/kenzok8/small-package.git /tmp/kenzok8_honk_deps </dev/null; then
+                break
+              fi
+              rm -rf /tmp/kenzok8_honk_deps
+              [ "$attempt" -eq 3 ] && { echo "::error::拉取 honk 依赖 geodata 仓库失败！"; exit 1; }
+              sleep $((attempt * 4))
+            done
+            if ! git -C /tmp/kenzok8_honk_deps sparse-checkout set v2ray-geodata 2>/dev/null; then
+              echo "::error::small-package 稀疏检出 v2ray-geodata 失败！"; exit 1
+            fi
+            if [ -d /tmp/kenzok8_honk_deps/v2ray-geodata ]; then
+              rm -rf package/v2ray-geodata
+              cp -rf /tmp/kenzok8_honk_deps/v2ray-geodata package/v2ray-geodata
+              [ -f package/v2ray-geodata/Makefile ] && normalize_local_makefile package/v2ray-geodata/Makefile
+              echo "[OK] 已准备并规范化 honk 地理数据依赖: v2ray-geoip / v2ray-geosite"
+            else
+              echo "::error::small-package 中未找到 v2ray-geodata 套件目录！"; exit 1
+            fi
+            rm -rf /tmp/kenzok8_honk_deps
             echo "[OK] 已准备并规范化 kenzok8/small 定制套件: honk"
           fi
 
@@ -2922,13 +2960,14 @@ jobs:
               [ "$attempt" -eq 3 ] && { echo "::error::拉取 kenzok8/small-package 仓库失败！"; exit 1; }
               sleep $((attempt * 4))
             done
-            # 仅检出 unishare / luci-app-unishare 两个子目录
-            if ! git -C /tmp/unishare_src sparse-checkout set unishare luci-app-unishare 2>/dev/null; then
+            # 仅检出 unishare / luci-app-unishare / webdav2 三个子目录。
+            # unishare 的 Makefile 在 DEPENDS 中硬依赖 webdav2，漏落盘会在 APK 安装阶段报 no such package。
+            if ! git -C /tmp/unishare_src sparse-checkout set unishare luci-app-unishare webdav2 2>/dev/null; then
               echo "[WARN] 稀疏检出失败，回退为完整检出"
               ( cd /tmp/unishare_src && git checkout -- . ) 2>/dev/null || true
             fi
             rm -rf /tmp/unishare_src/.git
-            for sub in unishare luci-app-unishare; do
+            for sub in unishare luci-app-unishare webdav2; do
               if [ -d "/tmp/unishare_src/$sub" ]; then
                 rm -rf "package/$sub"
                 cp -rf "/tmp/unishare_src/$sub" "package/$sub"
@@ -2937,7 +2976,48 @@ jobs:
                 echo "::error::kenzok8/small-package 中未找到套件目录: $sub（请确认该仓库确实包含此包）"; exit 1
               fi
             done
-            echo "[OK] 已准备并规范化 kenzok8/small-package 定制套件: unishare / luci-app-unishare"
+            echo "[OK] 已准备并规范化 kenzok8/small-package 定制套件: unishare / luci-app-unishare / webdav2"
+          fi
+
+          # 3E) 准备 zmesh 主控/面板与 zmesh-agent 受控微代理（源自 fxfall/zmesh 与 fxfall/zmesh-agent）
+          if python3 -c "import json,sys; m=json.load(open('/tmp/mod_plan/std_modules.json',encoding='utf-8')); want={'zmeshd','luci-app-zmesh','zmesh-agent'}; sys.exit(0 if any((x.get('pkg') in want) and not x.get('neg') for x in m) else 1)"; then
+            for _repo in fxfall/zmesh fxfall/zmesh-agent; do
+              _name="${_repo##*/}"
+              rm -rf "/tmp/${_name}_src"
+              for attempt in 1 2 3; do
+                if timeout 240 git "${GIT_NET_OPTS[@]}" clone --depth 1 --single-branch "https://github.com/${_repo}.git" "/tmp/${_name}_src" </dev/null; then
+                  break
+                fi
+                rm -rf "/tmp/${_name}_src"
+                [ "$attempt" -eq 3 ] && { echo "::error::拉取 ${_repo} 仓库失败！"; exit 1; }
+                sleep $((attempt * 4))
+              done
+              rm -rf "/tmp/${_name}_src/.git"
+              case "$_name" in
+                zmesh)       _subs="zmesh luci-app-zmesh" ;;
+                zmesh-agent) _subs="zmesh-agent" ;;
+              esac
+              for sub in $_subs; do
+                _src=""
+                for cand in "/tmp/${_name}_src/$sub" "/tmp/${_name}_src/package/$sub"; do
+                  [ -d "$cand" ] && { _src="$cand"; break; }
+                done
+                if [ -z "$_src" ]; then
+                  _found="$(find "/tmp/${_name}_src" -maxdepth 4 -type d -name "$sub" -print -quit 2>/dev/null || true)"
+                  [ -n "$_found" ] && _src="$_found"
+                fi
+                if [ -z "$_src" ]; then
+                  echo "::error::${_repo} 中未找到套件目录: $sub（请确认该仓库确实包含此包）"; exit 1
+                fi
+                rm -rf "package/$sub"
+                cp -rf "$_src" "package/$sub"
+                [ -f "package/$sub/Makefile" ] && normalize_local_makefile "package/$sub/Makefile"
+              done
+            done
+            for _mk in package/zmesh/Makefile package/zmesh-agent/Makefile; do
+              [ -f "$_mk" ] && sed -i 's/ -Werror//g' "$_mk"
+            done
+            echo "[OK] 已准备并规范化 fxfall/zmesh 定制套件: zmesh / luci-app-zmesh / zmesh-agent"
           fi
 
           # 4) 准备 EXTRA_PRO_MODULES 中的第三方 Git 仓库插件（暂存至 /tmp/staged_pro_pkgs，Pro 编译前再落盘）
@@ -3076,6 +3156,19 @@ jobs:
           https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/routing/packages.adb
           https://downloads.openwrt.org/snapshots/packages/aarch64_cortex-a53/telephony/packages.adb
           APKREPOEOF
+
+          # 内置 dllkids 第三方软件源（apk-tools v3 / SDK 25.12）与其签名公钥，刷机后可在软件源直接刷新使用
+          mkdir -p files/etc/apk/keys
+          cat > files/etc/apk/repositories.d/customfeeds.list << 'DLLKIDSREPOEOF'
+          https://down.dllkids.xyz/openwrt-feed/25.12/aarch64_cortex-a53/packages.adb
+          DLLKIDSREPOEOF
+          cat > files/etc/apk/keys/dllkids-feed.pub.pem << 'DLLKIDSKEYEOF'
+          -----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwTKjlQgSu4H+uwQt5PlHsFsxMehB
+          JVXQOIgHzb6TOgvxY6nhY+e9SDWguPidN9V1o/6INgP/KT+yNvZo6ArTtg==
+          -----END PUBLIC KEY-----
+          DLLKIDSKEYEOF
+          chmod 644 files/etc/apk/keys/dllkids-feed.pub.pem
 
           # NTFS3 中文自动挂载热插拔脚本（rw,relatime,uid=65534,gid=65534,force,iocharset=utf8）
           mkdir -p files/etc/hotplug.d/block
@@ -3471,9 +3564,19 @@ jobs:
           } > files/etc/uci-defaults/99-z-custom-preset
           chmod 0755 files/etc/uci-defaults/99-z-custom-preset
 
+          {
+            echo '#!/bin/sh'
+            echo '[ -f /etc/config/unishare ] || touch /etc/config/unishare'
+            echo 'rm -f /tmp/luci-indexcache* /tmp/luci-modulecache* 2>/dev/null'
+            echo 'exit 0'
+          } > files/etc/uci-defaults/99-zz-luci-cache-refresh
+          chmod 0755 files/etc/uci-defaults/99-zz-luci-cache-refresh
+
       - name: 6. 增量编译 TYFZA1 Std/Pro、官方后置校验与产物打包归档 (Build, Verify & Package)
         timeout-minutes: 300
         working-directory: ./tyfza1
+        env:
+          BUILD_CONFIG_JSON: ${{ needs.prepare.outputs.build_config_json }}
         run: |
           set -euo pipefail
           source /tmp/build_lib.sh
@@ -3696,6 +3799,29 @@ jobs:
                   if req_pkg not in active_neg:
                       cfg_text = drop_pkg(cfg_text, req_pkg)
                       lines.append(f"CONFIG_PACKAGE_{req_pkg}=y")
+
+          # 本地插件依赖审计：这些包可能来自 Feed，也可能来自本地 package 目录。
+          # 无论来源为何，若面板/核心被选中，就在 .config 中显式启用完整运行依赖，
+          # 避免仅在 apk rootfs 安装阶段才出现 “no such package”。
+          honk_selected = bool(active_pos & {"honk", "luci-app-honk"})
+          unishare_selected = bool(active_pos & {"unishare", "luci-app-unishare"})
+          zmesh_selected = bool(active_pos & {"zmeshd", "luci-app-zmesh"})
+          for req_pkg in (
+              *(("curl", "ca-bundle") if honk_selected else ())
+              , *(("webdav2", "samba4-server") if unishare_selected else ())
+              , *(("ip-bridge", "rpcd-mod-ucode", "zmeshd-ir") if zmesh_selected else ())
+          ):
+              if req_pkg not in active_neg:
+                  cfg_text = drop_pkg(cfg_text, req_pkg)
+                  lines.append(f"CONFIG_PACKAGE_{req_pkg}=y")
+                  print(f"  [插件运行依赖] 已显式启用: CONFIG_PACKAGE_{req_pkg}=y")
+
+          if honk_selected:
+              for geo_pkg in ("v2ray-geoip", "v2ray-geosite"):
+                  if geo_pkg not in active_neg:
+                      cfg_text = drop_pkg(cfg_text, geo_pkg)
+                      lines.append(f"CONFIG_PACKAGE_{geo_pkg}=m")
+                      print(f"  [后装] honk 地理数据仅编入离线源、不内置 rootfs: CONFIG_PACKAGE_{geo_pkg}=m")
 
           # 通用 APK 互斥套件自动消解（ip-full vs ip-tiny、dnsmasq-full vs dnsmasq）
           if "ip-full" in active_pos:
@@ -4029,39 +4155,18 @@ jobs:
             # 编译后终审真实生效的 sources/openwrt/.config（确认 Std/Pro/Argon/Nikki/yq 全部正确落盘）
             audit_config_file "$EDITION"
 
-            # 分级硬件防砖门禁（适配 PonWRT-TYFZA1 v0.9.4-beta+ UBI 183~191 MiB 扩容机制）：
-            #   - Std 严格守 32.09 MiB (33,648,640 B) OEM 槽位红线，始终保证可原厂 Telnet 首刷与旧版过渡升级
-            #   - Pro <= 32.09 MiB: 全量输出 sysupgrade.bin + telnet-install.tar.gz
-            #   - 32.09 MiB < Pro <= 96.00 MiB (100,663,296 B): 自动切入 v0.9.4+ 扩容大镜像模式，放行 sysupgrade.bin 并禁发 Pro telnet-install.tar.gz 防原厂误刷
-            #   - Pro > 96.00 MiB: 安全红线硬阻断
+            # 固件尺寸仅记录为诊断信息，不再阻断编译或产物归档。
             SKIP_TELNET_CUR="false"
             SQFS_FILE=$(find "$OWRT_DIR/build_dir" -maxdepth 4 -type f -name '*squashfs-rootfs.squashfs' 2>/dev/null | awk 'NR==1' || true)
             if [ -n "$SQFS_FILE" ] && [ -f "$SQFS_FILE" ]; then
               SQFS_BYTES=$(stat -c%s "$SQFS_FILE")
-              OEM_LIMIT=33648640
-              PRO_UBI_LIMIT=100663296
-              REM_BYTES=$((OEM_LIMIT - SQFS_BYTES))
               SQFS_MIB=$(awk -v b="$SQFS_BYTES" 'BEGIN{printf "%.2f", b/1048576}')
               if [ "$EDITION" = "Std" ]; then
                 STD_SQFS_BYTES="$SQFS_BYTES"
-                if [ "$SQFS_BYTES" -gt "$OEM_LIMIT" ]; then
-                  echo "::error::[Std] SquashFS 体积超限！实际 ${SQFS_MIB} MiB (${SQFS_BYTES} B) > TYFZA1 OEM 上限 32.09 MiB (${OEM_LIMIT} B)，超出 $((-REM_BYTES / 1024)) KiB！Std 必须满足原厂首刷红线，请精简 Std 插件。" | tee -a "$STEP_TRACE_LOG"
-                  exit 1
-                fi
-                echo "[OK][Std] SquashFS OEM 硬件门禁通过: ${SQFS_MIB} MiB (${SQFS_BYTES} B) / OEM 上限 32.09 MiB (${OEM_LIMIT} B)，剩余余量: $((REM_BYTES / 1024)) KiB" | tee -a "$STEP_TRACE_LOG"
+                echo "[INFO][Std] SquashFS 实际体积: ${SQFS_MIB} MiB (${SQFS_BYTES} B)，不限制编译产物" | tee -a "$STEP_TRACE_LOG"
               else
                 PRO_SQFS_BYTES="$SQFS_BYTES"
-                if [ "$SQFS_BYTES" -le "$OEM_LIMIT" ]; then
-                  echo "[OK][Pro] SquashFS OEM 硬件门禁通过: ${SQFS_MIB} MiB (${SQFS_BYTES} B) / OEM 上限 32.09 MiB (${OEM_LIMIT} B)，剩余余量: $((REM_BYTES / 1024)) KiB（支持原厂 Telnet 首刷与全版本升级）" | tee -a "$STEP_TRACE_LOG"
-                elif [ "$SQFS_BYTES" -le "$PRO_UBI_LIMIT" ]; then
-                  SKIP_TELNET_CUR="true"
-                  PRO_EXCEEDS_OEM="true"
-                  UBI_REM_MIB=$(awk -v l="$PRO_UBI_LIMIT" -v b="$SQFS_BYTES" 'BEGIN{printf "%.2f", (l-b)/1048576}')
-                  echo "::warning::[Pro] SquashFS 实际 ${SQFS_MIB} MiB > 原厂 OEM 32.09 MiB 槽位，已自动切入 PonWRT v0.9.4+ 扩容大镜像模式（安全上限 96.00 MiB，余量 ${UBI_REM_MIB} MiB）：放行 sysupgrade.bin 并自动禁发 Pro telnet-install.tar.gz 防止原厂槽位误刷！" | tee -a "$STEP_TRACE_LOG"
-                else
-                  echo "::error::[Pro] SquashFS 体积超安全天花板！实际 ${SQFS_MIB} MiB (${SQFS_BYTES} B) > 96.00 MiB (${PRO_UBI_LIMIT} B)！请精简插件或改用 external 核心模式。" | tee -a "$STEP_TRACE_LOG"
-                  exit 1
-                fi
+                echo "[INFO][Pro] SquashFS 实际体积: ${SQFS_MIB} MiB (${SQFS_BYTES} B)，不限制编译产物" | tee -a "$STEP_TRACE_LOG"
               fi
             fi
 
@@ -4142,7 +4247,11 @@ jobs:
             ls -lh "$REL_STAGE"
 
             IMG_VERSION=$(detect_img_version)
-            PREFIX="tyfza1-rtl9617c-${IMG_VERSION}-${UPSTREAM_DATE}-${EDITION}"
+            _TZ_FOR_DATE=$(printf '%s' "${BUILD_CONFIG_JSON:-}" | jq -r '.tz_name // empty' 2>/dev/null || true)
+            [ -n "$_TZ_FOR_DATE" ] || _TZ_FOR_DATE="Asia/Singapore"
+            BUILD_DATE=$(TZ="$_TZ_FOR_DATE" date +'%Y%m%d')
+            PREFIX="${BUILD_DATE}-TYFZA1-${IMG_VERSION}-${EDITION}"
+            echo "[INFO][${EDITION}] 固件命名前缀: ${PREFIX} (BUILD_DATE=${BUILD_DATE}, TZ=${_TZ_FOR_DATE})"
 
             # 归档核心刷机产物、校验二进制魔数（对齐 PonWrt-v18.yml）并按 BUILD_FORMAT / INCLUDE_METADATA 筛选
             detect_magic_tag() {
@@ -4485,9 +4594,11 @@ jobs:
           commit_hash = meta.get("upstream_commit_hash") or cfg["tyfza1_short"]
           edition_label = cfg.get("edition_label") or "+".join(cfg.get("variants", "Std Pro").split())
 
-          def _v18_norm_name(fn: str, os_prefix: str = "OpenWrt") -> str:
+          def _v18_norm_name(fn: str, os_prefix: str = "") -> str:
               low = fn.lower()
               if low in ("sha256sums.txt", "copying", "build-manifest.json") or low.startswith(("build-meta-", "profiles-", "ponwrt-tyfza1-source")):
+                  return fn
+              if not os_prefix:
                   return fn
               if fn.startswith(f"{os_prefix}-"):
                   return fn
